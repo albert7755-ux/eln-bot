@@ -1141,7 +1141,7 @@ async def bond_upload_post(token: str = Form(""), file: UploadFile = File(...)):
                 if diff_txt and user_id:
                     push_long_message(line_bot_api, user_id, "📋 與上一份報價檔比對\n" + diff_txt)
                 save_price_history(snap_date=(snap if snap and snap <= today_ else None))
-                for db_, th_ in ((1, 2.0), (7, 3.0)):
+                for db_, th_ in ((1, 1.0),):   # 只比前一天、門檻1%(2026/11/17 阿堡指定)
                     mv, _, _ = price_movers(days_back=db_, threshold_pct=th_)
                     if mv and user_id:
                         push_long_message(line_bot_api, user_id, mv)
@@ -4739,7 +4739,7 @@ def handle_file_message(event):
                         if _snap and _snap > datetime.now(TZ_TAIPEI).date():
                             _snap = None  # 未來日期視為解析錯誤,退回今天
                         save_price_history(snap_date=_snap)
-                        for db_, th_ in ((1, 2.0), (7, 3.0)):
+                        for db_, th_ in ((1, 1.0),):   # 只比前一天、門檻1%(2026/11/17 阿堡指定)
                             mv, _, _ = price_movers(days_back=db_, threshold_pct=th_)
                             if mv:
                                 push_long_message(bot_api_ref, chat_key.split(":", 1)[1], mv)
