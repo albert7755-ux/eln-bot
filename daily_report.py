@@ -163,14 +163,14 @@ def generate_commentary_with_claude(snapshot_text: str) -> str:
 
     try:
         message = client.messages.create(
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-4-6",
             max_tokens=1400,
             tools=[{"type": "web_search_20250305", "name": "web_search"}],
             messages=[{"role": "user", "content": prompt}]
         )
     except Exception:
         message = client.messages.create(
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-4-6",
             max_tokens=1400,
             messages=[{"role": "user", "content": prompt}]
         )

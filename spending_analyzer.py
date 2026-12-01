@@ -130,7 +130,7 @@ def analyze_spending_with_claude(emails: list, month_str: str = "") -> str:
 - 若同一張卡有多筆交易，請分別列出"""
 
     resp = client.messages.create(
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-4-6",
         max_tokens=1500,
         messages=[{"role": "user", "content": prompt}]
     )

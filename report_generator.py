@@ -246,7 +246,7 @@ def research_topic(topic: str, style: str = "ib", custom_prompt: str = "") -> di
 • 只回覆 JSON，不要有其他文字"""
 
     resp = client.messages.create(
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-4-6",
         max_tokens=5000,
         tools=[{"type": "web_search_20250305", "name": "web_search"}],
         messages=[{"role": "user", "content": prompt}]
