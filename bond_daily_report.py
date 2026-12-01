@@ -627,7 +627,10 @@ def _etf_line(label: str, d: dict) -> str:
 def _last_us_trading_day(today_tw):
     """台北的今天,對應『昨晚應該有的美國交易日』= 台北日期減一天;週日/週一往前回推到週五"""
     from datetime import timedelta as _td
-    d = today_tw.date() - _td(days=1)
+    # 呼叫端有的傳 datetime、有的傳 date(財政部曲線抓不到時走備用路線傳的是 date,
+    # 2026/12/2 因此整份日報失敗),兩種都要能吃
+    base = today_tw.date() if hasattr(today_tw, "hour") else today_tw
+    d = base - _td(days=1)
     while d.weekday() >= 5:        # 週六/週日
         d -= _td(days=1)
     return d

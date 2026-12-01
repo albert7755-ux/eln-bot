@@ -151,7 +151,7 @@ def vision_read_page(img_path: Path) -> str:
         img_data = base64.standard_b64encode(f.read()).decode("utf-8")
 
     response = claude_client.messages.create(
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-4-6",
         max_tokens=2000,
         messages=[{
             "role": "user",
@@ -197,7 +197,7 @@ def process_image_file(img_path: Path):
         img_data = base64.standard_b64encode(f.read()).decode("utf-8")
 
     response = claude_client.messages.create(
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-4-6",
         max_tokens=2000,
         messages=[{
             "role": "user",
@@ -612,7 +612,7 @@ def query_knowledge(question: str, top_k: int = 8) -> dict:
         print(f"[KB] Gemini 失敗，改用 Claude：{e}")
         # Gemini 失敗時 fallback 到 Claude
         response = claude_client.messages.create(
-            model="claude-sonnet-4-20250514",
+            model="claude-sonnet-4-6",
             max_tokens=3000,
             messages=[{"role": "user", "content": message_content + [{"type": "text", "text": user_text}]}]
         )

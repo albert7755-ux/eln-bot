@@ -190,7 +190,7 @@ def analyze_single(ticker_raw: str, months: int = 6) -> tuple[bytes, str]:
 
     client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
     resp = client.messages.create(
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-4-6",
         max_tokens=500,
         messages=[{"role": "user", "content": summary_prompt}]
     )
@@ -332,7 +332,7 @@ def analyze_mag7(months: int = 6) -> tuple[bytes, str]:
 
     client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
     resp = client.messages.create(
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-4-6",
         max_tokens=600,
         messages=[{"role": "user", "content": summary_prompt}]
     )

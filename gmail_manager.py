@@ -160,7 +160,7 @@ def analyze_emails(emails: list[dict]) -> dict:
 只回覆 JSON，不要其他文字。"""
 
     resp = client.messages.create(
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-4-6",
         max_tokens=2000,
         messages=[{"role": "user", "content": prompt}]
     )
