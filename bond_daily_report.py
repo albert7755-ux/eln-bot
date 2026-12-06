@@ -549,15 +549,15 @@ def get_bond_market_data():
     import time as _time
     expected = _expected_us_session(datetime.now(pytz.timezone("Asia/Taipei")))
     curve = None
-    for _try in range(4):                      # 最多等約 9 分鐘
+    for _try in range(3):                      # 最多等約 4 分鐘(06:25 開跑,不要拖太晚)
         curve = get_treasury_curve()
         cd = _parse_curve_date(curve)
         if cd is not None and cd >= expected:
             break
         print(f"[BondDaily] 財政部曲線日期 {cd} 早於應有交易日 {expected},"
-              f"{'3 分鐘後重抓' if _try < 3 else '放棄,改走備援'}")
-        if _try < 3:
-            _time.sleep(180)
+              f"{'2 分鐘後重抓' if _try < 2 else '放棄,改走備援'}")
+        if _try < 2:
+            _time.sleep(120)
     else:
         curve = None                           # 過時的曲線不能用,改走 yfinance + FRED
     anchor = None
@@ -1206,7 +1206,18 @@ def generate_bond_commentary(snapshot_text: str) -> str:
         return client.messages.create(**kw)
 
     def _text_of(msg):
-        return "".join(b.text for b in msg.content if hasattr(b, "text"))
+        # 2026/12/7:開 web_search 時,AI 常在搜尋「之前」先打一份大綱草稿(也帶【標籤】),
+        # 搜完才寫正式版。以前把全部文字接起來、解析又只取第一個標籤 → 送出的是草稿。
+        # 現在只取最後一次搜尋之後的文字;那段沒有完整標籤才退回全部文字。
+        blocks = list(getattr(msg, "content", []) or [])
+        tool_idx = [i for i, b in enumerate(blocks)
+                    if getattr(b, "type", "") in ("server_tool_use", "web_search_tool_result", "tool_use")]
+        all_txt = "".join(b.text for b in blocks if hasattr(b, "text"))
+        if tool_idx:
+            final = "".join(b.text for b in blocks[tool_idx[-1] + 1:] if hasattr(b, "text"))
+            if "操作思維" in final and "殖利率動向" in final:
+                return final
+        return all_txt
 
     try:
         message = _call([{"role": "user", "content": prompt}])
@@ -1270,7 +1281,8 @@ def parse_sections(text: str) -> dict:
         canon = alias_to_canon[m.group(1)]
         end = hits[i + 1].start() if i + 1 < len(hits) else len(t)
         body = t[m.end():end].strip()
-        if body and canon not in out:            # 同名標籤只取第一個有內容的
+        # 同名標籤出現多次(草稿+正式版)時取內容最長的那份,草稿大綱通常很短
+        if body and len(body) > len(out.get(canon, "")):
             out[canon] = body
     return out
 
