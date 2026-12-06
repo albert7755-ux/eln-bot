@@ -546,20 +546,13 @@ def get_bond_market_data():
     # 2026/12/5:財政部常在美東傍晚才更新,06:30 抓到的可能還是前一天的。
     # 以前把「曲線日期比預期舊」當成美國休市,結果把正常交易的 12/4(非農日)寫成休市、
     # 整份用 12/3 的舊數字。現在:休市只看假日表;曲線過時就等一下重抓,還是舊的就丟掉改走備援。
-    import time as _time
+    # 不等待(2026/12/7 阿堡:等財政部會讓手動 /bonddaily 卡好幾分鐘);過時就直接走備援
     expected = _expected_us_session(datetime.now(pytz.timezone("Asia/Taipei")))
-    curve = None
-    for _try in range(3):                      # 最多等約 4 分鐘(06:25 開跑,不要拖太晚)
-        curve = get_treasury_curve()
-        cd = _parse_curve_date(curve)
-        if cd is not None and cd >= expected:
-            break
-        print(f"[BondDaily] 財政部曲線日期 {cd} 早於應有交易日 {expected},"
-              f"{'2 分鐘後重抓' if _try < 2 else '放棄,改走備援'}")
-        if _try < 2:
-            _time.sleep(120)
-    else:
-        curve = None                           # 過時的曲線不能用,改走 yfinance + FRED
+    curve = get_treasury_curve()
+    cd = _parse_curve_date(curve)
+    if cd is None or cd < expected:
+        print(f"[BondDaily] 財政部曲線日期 {cd} 早於應有交易日 {expected},改走 yfinance + FRED 備援")
+        curve = None
     anchor = None
     if curve and curve.get("date"):
         try:
