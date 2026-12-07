@@ -4,7 +4,8 @@
 1. 即時通知：動態表有人「新增／刪除」登記時，Streamlit 會 POST 到
      /team-leave/notify   (JSON: key, action=add|delete, rows=[...])
    龍蝦把內容整理好推給 Albert（LINE_USER_ID）。
-2. 週日提醒：每週日 21:00 由 main.py 的排程呼叫 job_team_leave_weekly()，
+2. 每日提醒：平日 07:05 推「今天誰不在」到科群組（國定假日、沒人登記不發）。
+2b. 週日提醒：每週日 21:00 由 main.py 的排程呼叫 job_team_leave_weekly()，
    讀 team_leave 資料表，推「下週誰休假／外訓／公出」給 Albert。
 3. 下週動態網頁：GET /team-leave/week?k=xxx（手機版，放在官方帳號選單；不推播）。
    查看密碼 TEAM_LEAVE_VIEW_KEY（沒設就用 TEAM_LEAVE_KEY）。
@@ -131,21 +132,62 @@ def build_week_text(today: date | None = None) -> str:
         out.append("")
     if not rows:
         return f"🗓️ 下週固收科動態（{mon.month}/{mon.day}～{fri.month}/{fri.day}）\n\n下週沒有人登記休假／外訓／公出，全員到齊 💪"
-    out.append(f"共 {len(people)} 位同仁有登記")
+    out.append(f"下週共 {len(people)} 位同仁有排休假或外出行程" if people else "下週沒有同仁請假或外出，全員到齊 💪")
     return "\n".join(out).strip()
+
+
+def build_today_text(today: date | None = None) -> str | None:
+    """今天誰不在。國定假日、週末、或今天沒有任何登記 → 回 None（不發）"""
+    today = today or datetime.now(TZ_TAIPEI).date()
+    if today.weekday() >= 5:
+        return None
+    with _engine.connect() as c:
+        rows = c.execute(text(
+            "select person, period, kind, coalesce(note,'') as note from public.team_leave "
+            "where leave_date = :d order by case when person='全科' then 0 else 1 end, "
+            "case period when '全天' then 0 when '上午' then 1 when '下午' then 2 else 3 end, person"
+        ), {"d": today}).mappings().all()
+    if not rows or any(r["kind"] == "國定假日" for r in rows):
+        return None
+    out = [f"☀️ 今日固收科動態｜{_fmt_day(today)}", ""]
+    full = set()
+    for r in rows:
+        if r["person"] == "全科":
+            out.append(f"📌 {r['note'] or r['kind']}")
+        else:
+            out.append(f"・{r['person']} {_label(r['period'], r['kind'], r['note'])}")
+            if r["period"] == "全天":
+                full.add(r["person"])
+    if len(full) >= WARN_LIMIT:
+        out.append(f"\n⚠️ 今天全天不在 {len(full)} 人，留意人力")
+    return "\n".join(out)
+
+
+def _push_team(msg: str) -> None:
+    """推到科群組（/leave settarget 設定的地方）；沒設定就推給 Albert"""
+    t = _load_targets() if _load_targets else {}
+    tgt = (t or {}).get("team_leave")
+    if tgt:
+        api = _eln_bot if ((t or {}).get("team_leave_bot") == "eln" and _eln_bot is not None) else _bot
+        api.push_message(tgt, TextSendMessage(text=msg[:4900]))
+    else:
+        _push(msg)
+
+
+def job_team_leave_daily():
+    """平日 07:05：今天有人不在才推到科群組；國定假日、沒人登記就不發"""
+    try:
+        msg = build_today_text()
+        if msg:
+            _push_team(msg)
+    except Exception as e:
+        print(f"[TeamLeave daily] {e}")
 
 
 def job_team_leave_weekly():
     """每週日 21:00：推下週動態到科群組（/leave settarget 設定的地方）；沒設定就推給 Albert"""
     try:
-        msg = build_week_text()
-        t = _load_targets() if _load_targets else {}
-        tgt = (t or {}).get("team_leave")
-        if tgt:
-            api = _eln_bot if ((t or {}).get("team_leave_bot") == "eln" and _eln_bot is not None) else _bot
-            api.push_message(tgt, TextSendMessage(text=msg[:4900]))
-        else:
-            _push(msg)
+        _push_team(build_week_text())
     except Exception as e:
         print(f"[TeamLeave weekly] {e}")
 

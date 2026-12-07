@@ -450,11 +450,12 @@ engine = create_engine(
 
 # 固收科動態表（team-leave）→ 新增/刪除即時通知、週日 21:00 下週動態
 try:
-    from team_leave_notify import register as _team_leave_register, job_team_leave_weekly, build_week_text as _team_leave_week_text
+    from team_leave_notify import register as _team_leave_register, job_team_leave_weekly, job_team_leave_daily, build_week_text as _team_leave_week_text
     _team_leave_register(app, line_bot_api, engine)
 except Exception as _e:
     print(f"[TeamLeave] 載入失敗: {_e}")
     job_team_leave_weekly = None
+    job_team_leave_daily = None
     _team_leave_week_text = None
 
 
@@ -6016,6 +6017,8 @@ def start_scheduler():
     scheduler.add_job(job_fund_nav_update, CronTrigger(day_of_week="mon-fri", hour=9, minute=0, timezone=TZ_TAIPEI_PYTZ), id="fund_nav_update", name="基金淨值更新")
     if job_team_leave_weekly is not None:
         scheduler.add_job(job_team_leave_weekly, CronTrigger(day_of_week="sun", hour=21, minute=0, timezone=TZ_TAIPEI_PYTZ), id="team_leave_weekly", name="固收科下週動態")
+    if job_team_leave_daily is not None:
+        scheduler.add_job(job_team_leave_daily, CronTrigger(day_of_week="mon-fri", hour=7, minute=5, timezone=TZ_TAIPEI_PYTZ), id="team_leave_daily", name="固收科今日動態")
     scheduler.start()
     print("[Scheduler] 排程啟動完成 ✅")
     return scheduler
