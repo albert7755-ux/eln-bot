@@ -1,0 +1,168 @@
+"""
+固收科動態表（team-leave Streamlit）→ 龍蝦 LINE 通知
+
+1. 即時通知：動態表有人「新增／刪除」登記時，Streamlit 會 POST 到
+     /team-leave/notify   (JSON: key, action=add|delete, rows=[...])
+   龍蝦把內容整理好推給 Albert（LINE_USER_ID）。
+2. 週日提醒：每週日 21:00 由 main.py 的排程呼叫 job_team_leave_weekly()，
+   讀 team_leave 資料表，推「下週誰休假／外訓／公出」給 Albert。
+3. 預覽：GET /team-leave/week?key=xxx 可以先看下週提醒長什麼樣子（不推播）。
+
+密碼：環境變數 TEAM_LEAVE_KEY（Render 與 Streamlit Secrets 要填同一組）。
+資料表 team_leave 跟龍蝦在同一個 Supabase（DATABASE_URL），直接用龍蝦的 engine 查。
+"""
+import os
+from datetime import date, datetime, timedelta, timezone
+
+from fastapi import Request
+from fastapi.responses import JSONResponse, PlainTextResponse
+from linebot.models import TextSendMessage
+from sqlalchemy import text
+
+TZ_TAIPEI = timezone(timedelta(hours=8))
+WD = "一二三四五六日"
+WARN_LIMIT = 3  # 同一天全天不在達幾人就加註
+
+_engine = None
+_bot = None
+
+
+def _key() -> str:
+    return os.getenv("TEAM_LEAVE_KEY", "").strip()
+
+
+def _push(msg: str) -> None:
+    uid = os.getenv("LINE_USER_ID", "")
+    if uid and _bot is not None:
+        _bot.push_message(uid, TextSendMessage(text=msg[:4900]))
+
+
+def _d(s) -> date:
+    return s if isinstance(s, date) else datetime.strptime(str(s)[:10], "%Y-%m-%d").date()
+
+
+def _fmt_day(d: date) -> str:
+    return f"{d.month}/{d.day}（{WD[d.weekday()]}）"
+
+
+def _label(period: str, kind: str, note: str = "") -> str:
+    """例：全天休假、下午新人訓（北投教室新人訓）"""
+    if kind in ("國定假日", "其他"):
+        base = note or kind
+        return base if period == "全天" else f"{period} {base}"
+    t = f"{period}{kind}"
+    if note and note != kind:
+        t += f"（{note}）"
+    return t
+
+
+def _ranges(days: list[date]) -> str:
+    """把日期串成「12/15（二）～12/17（四）、12/21（一）」"""
+    days = sorted(set(days))
+    out, start, prev = [], None, None
+    for d in days:
+        if start is None:
+            start = prev = d
+            continue
+        # 連續工作日（中間只隔週末也算連續）
+        gap = (d - prev).days
+        if gap == 1 or (prev.weekday() == 4 and gap == 3):
+            prev = d
+            continue
+        out.append((start, prev))
+        start = prev = d
+    if start is not None:
+        out.append((start, prev))
+    return "、".join(_fmt_day(a) if a == b else f"{_fmt_day(a)}～{_fmt_day(b)}" for a, b in out)
+
+
+def build_change_text(action: str, rows: list[dict]) -> str:
+    head = "📅 動態表｜新增登記" if action == "add" else "🗑️ 動態表｜刪除登記"
+    groups: dict[tuple, list[date]] = {}
+    for r in rows:
+        k = (r.get("person", ""), r.get("period", "全天"), r.get("kind", ""), (r.get("note") or "").strip())
+        groups.setdefault(k, []).append(_d(r.get("leave_date")))
+    lines = []
+    for (person, period, kind, note), days in groups.items():
+        who = person if person != "全科" else "全科"
+        n = len(set(days))
+        lines.append(f"・{who}｜{_label(period, kind, note)}\n　{_ranges(days)}" + (f"　共{n}天" if n > 1 else ""))
+    return head + "\n\n" + "\n".join(lines)
+
+
+def build_week_text(today: date | None = None) -> str:
+    today = today or datetime.now(TZ_TAIPEI).date()
+    mon = today + timedelta(days=(7 - today.weekday()) % 7 or 7)  # 下週一
+    fri = mon + timedelta(days=4)
+    with _engine.connect() as c:
+        rows = c.execute(text(
+            "select person, leave_date, period, kind, coalesce(note,'') as note "
+            "from public.team_leave where leave_date between :a and :b "
+            "order by leave_date, case when person='全科' then 0 else 1 end, person"
+        ), {"a": mon, "b": fri}).mappings().all()
+
+    by_day: dict[date, list] = {}
+    for r in rows:
+        by_day.setdefault(_d(r["leave_date"]), []).append(r)
+
+    out = [f"🗓️ 下週固收科動態（{mon.month}/{mon.day}～{fri.month}/{fri.day}）", ""]
+    people = set()
+    for i in range(5):
+        d = mon + timedelta(days=i)
+        items = by_day.get(d, [])
+        out.append(f"【{_fmt_day(d)}】")
+        if not items:
+            out.append("　全員到齊 💪")
+        full = set()
+        for r in items:
+            if r["person"] == "全科":
+                out.append(f"　📌 {r['note'] or r['kind']}")
+            else:
+                people.add(r["person"])
+                out.append(f"　・{r['person']} {_label(r['period'], r['kind'], r['note'])}")
+                if r["period"] == "全天":
+                    full.add(r["person"])
+        if len(full) >= WARN_LIMIT:
+            out.append(f"　⚠️ 全天不在 {len(full)} 人，留意人力")
+        out.append("")
+    if not rows:
+        return f"🗓️ 下週固收科動態（{mon.month}/{mon.day}～{fri.month}/{fri.day}）\n\n下週沒有人登記休假／外訓／公出，全員到齊 💪"
+    out.append(f"共 {len(people)} 位同仁有登記")
+    return "\n".join(out).strip()
+
+
+def job_team_leave_weekly():
+    """每週日 21:00：推下週動態給 Albert"""
+    try:
+        _push(build_week_text())
+    except Exception as e:
+        print(f"[TeamLeave weekly] {e}")
+
+
+def register(app, line_bot_api, engine):
+    global _engine, _bot
+    _engine, _bot = engine, line_bot_api
+
+    @app.post("/team-leave/notify")
+    async def team_leave_notify(req: Request):
+        try:
+            data = await req.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "bad json"}, status_code=400)
+        if not _key() or data.get("key") != _key():
+            return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=403)
+        rows = data.get("rows") or []
+        action = data.get("action", "add")
+        if rows:
+            try:
+                _push(build_change_text(action, rows))
+            except Exception as e:
+                print(f"[TeamLeave notify] {e}")
+                return JSONResponse({"ok": False, "error": str(e)[:200]}, status_code=500)
+        return {"ok": True}
+
+    @app.get("/team-leave/week")
+    def team_leave_week(key: str = ""):
+        if not _key() or key != _key():
+            return PlainTextResponse("unauthorized", status_code=403)
+        return PlainTextResponse(build_week_text())

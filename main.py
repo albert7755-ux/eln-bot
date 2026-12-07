@@ -448,6 +448,14 @@ engine = create_engine(
     connect_args={"connect_timeout": 8},   # DB 掛掉時 8 秒內失敗,不要吊著
 )
 
+# 固收科動態表（team-leave）→ 新增/刪除即時通知、週日 21:00 下週動態
+try:
+    from team_leave_notify import register as _team_leave_register, job_team_leave_weekly
+    _team_leave_register(app, line_bot_api, engine)
+except Exception as _e:
+    print(f"[TeamLeave] 載入失敗: {_e}")
+    job_team_leave_weekly = None
+
 
 def db_soft(default=None, label=""):
     """
@@ -5962,6 +5970,8 @@ def start_scheduler():
     scheduler.add_job(job_mail_monitor, IntervalTrigger(minutes=15, start_date=datetime.now(TZ_TAIPEI_PYTZ).replace(second=0, microsecond=0) + timedelta(minutes=5)), id="mail_monitor", name="郵件監控")
     scheduler.add_job(job_article_reminder, CronTrigger(day_of_week="mon", hour=8, minute=30, timezone=TZ_TAIPEI_PYTZ), id="article_reminder", name="未讀文章提醒")
     scheduler.add_job(job_fund_nav_update, CronTrigger(day_of_week="mon-fri", hour=9, minute=0, timezone=TZ_TAIPEI_PYTZ), id="fund_nav_update", name="基金淨值更新")
+    if job_team_leave_weekly is not None:
+        scheduler.add_job(job_team_leave_weekly, CronTrigger(day_of_week="sun", hour=21, minute=0, timezone=TZ_TAIPEI_PYTZ), id="team_leave_weekly", name="固收科下週動態")
     scheduler.start()
     print("[Scheduler] 排程啟動完成 ✅")
     return scheduler
