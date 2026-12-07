@@ -55,7 +55,7 @@ def _label(period: str, kind: str, note: str = "") -> str:
     if kind in ("國定假日", "其他"):
         base = note or kind
         return base if period == "全天" else f"{period} {base}"
-    t = f"{period}{kind}"
+    t = kind if period == "其他" else f"{period}{kind}"  # 其他時段：直接寫「休假（下午2小時）」
     if note and note != kind:
         t += f"（{note}）"
     return t
@@ -169,7 +169,7 @@ def build_today_text(today: date | None = None) -> str | None:
         ), {"d": today}).mappings().all()
     if not rows or any(r["kind"] == "國定假日" for r in rows):
         return None
-    out = [f"☀️ 今日固收科動態｜{_fmt_day(today)}", ""]
+    out = [f"☀️ 今日人員休假狀態｜{_fmt_day(today)}", ""]
     full = set()
     for r in rows:
         if r["person"] == "全科":
