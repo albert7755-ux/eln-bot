@@ -132,6 +132,26 @@ def build_week_text(today: date | None = None) -> str:
         out.append("")
     if not rows:
         return f"🗓️ 下週固收科動態（{mon.month}/{mon.day}～{fri.month}/{fri.day}）\n\n下週沒有人登記休假／外訓／公出，全員到齊 💪"
+    # 每人小計：全天=1 天、上午/下午=半天
+    tally: dict[str, dict[str, float]] = {}
+    for r in rows:
+        if r["person"] == "全科":
+            continue
+        w = 1.0 if r["period"] == "全天" else 0.5 if r["period"] in ("上午", "下午") else 0.0
+        tally.setdefault(r["person"], {}).setdefault(r["kind"], 0.0)
+        tally[r["person"]][r["kind"]] += w
+    if tally:
+        def _days(x: float) -> str:
+            if x == 0:
+                return "數小時"
+            if x == 0.5:
+                return "半天"
+            return f"{x:g} 天"
+        out.append("【下週小計】")
+        for p_ in sorted(tally, key=lambda k: -sum(tally[k].values())):
+            parts = "、".join(f"{k} {_days(v)}" for k, v in sorted(tally[p_].items(), key=lambda kv: -kv[1]))
+            out.append(f"　・{p_}：{parts}")
+        out.append("")
     out.append(f"下週共 {len(people)} 位同仁有排休假或外出行程" if people else "下週沒有同仁請假或外出，全員到齊 💪")
     return "\n".join(out).strip()
 
