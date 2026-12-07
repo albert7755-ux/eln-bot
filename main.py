@@ -450,11 +450,12 @@ engine = create_engine(
 
 # 固收科動態表（team-leave）→ 新增/刪除即時通知、週日 21:00 下週動態
 try:
-    from team_leave_notify import register as _team_leave_register, job_team_leave_weekly
+    from team_leave_notify import register as _team_leave_register, job_team_leave_weekly, build_week_text as _team_leave_week_text
     _team_leave_register(app, line_bot_api, engine)
 except Exception as _e:
     print(f"[TeamLeave] 載入失敗: {_e}")
     job_team_leave_weekly = None
+    _team_leave_week_text = None
 
 
 def db_soft(default=None, label=""):
@@ -1985,6 +1986,40 @@ def handle_text_message(event):
                 _bot_api.reply_message(event.reply_token, TextSendMessage(
                     text="群島留言通知：\n/island settarget → 新留言通知到這裡\n/island settarget off → 取消"))
             return
+        # ── 固收科動態表：/leave settarget（Albert 設定週日推播群組）；/leave、下週動態 → 回下週動態 ──
+        if _team_leave_week_text is not None and (tl.startswith("/leave") or text_raw in ("下週動態", "下周動態")):
+            _albert = os.getenv("LINE_USER_ID", "")
+            _sender = getattr(event.source, "user_id", None)
+            _targets = load_targets() or {}
+            _here = (event.source.group_id if event.source.type == "group"
+                     else event.source.room_id if event.source.type == "room" else _sender)
+            _parts = tl.split()
+            if len(_parts) > 1 and _parts[1] == "settarget":
+                if not _albert or _sender != _albert:
+                    return
+                if len(_parts) > 2 and _parts[2] == "off":
+                    _targets.pop("team_leave", None)
+                    save_targets(_targets)
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text="🔕 已取消：週日下週動態改回只推給阿堡。"))
+                else:
+                    _targets["team_leave"] = _here
+                    _targets["team_leave_bot"] = "eln" if (eln_group_bot_api is not None and _bot_api is eln_group_bot_api) else "main"
+                    save_targets(_targets)
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(
+                        text="✅ 已設定：每週日 21:00 會把「下週固收科動態」推到這裡。\n隨時打 /leave 或「下週動態」也能查。\n取消請打 /leave settarget off"))
+                return
+            # 只有科群組或阿堡本人能查（理專查不到科內行蹤）
+            if _here != _targets.get("team_leave") and _sender != _albert:
+                if text_raw in ("下週動態", "下周動態"):
+                    pass  # 一般聊天剛好打到這四個字，別打擾
+                else:
+                    return
+            else:
+                try:
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text=_team_leave_week_text()[:4900]))
+                except Exception as _e:
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text=f"❌ 讀取動態表失敗：{str(_e)[:150]}"))
+                return
         # ── 海外債「查價群」：只回 /price 與 /help，其他一律靜默 ──
         if is_group and is_bond_query_group(ck):
             if not tl.startswith("/"):
@@ -5948,6 +5983,15 @@ def job_island_board_watch():
         save_targets(targets)
     except Exception as e:
         print(f"[IslandBoardWatch] {e}")
+
+
+# 動態表模組需要 load_targets / ELN bot，這兩個在上面才定義，這裡補給它
+try:
+    import team_leave_notify as _tln
+    _tln._load_targets = load_targets
+    _tln._eln_bot = eln_group_bot_api
+except Exception as _e:
+    print(f"[TeamLeave] 補設定失敗: {_e}")
 
 
 def start_scheduler():

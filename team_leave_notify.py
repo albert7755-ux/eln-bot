@@ -6,7 +6,9 @@
    龍蝦把內容整理好推給 Albert（LINE_USER_ID）。
 2. 週日提醒：每週日 21:00 由 main.py 的排程呼叫 job_team_leave_weekly()，
    讀 team_leave 資料表，推「下週誰休假／外訓／公出」給 Albert。
-3. 預覽：GET /team-leave/week?key=xxx 可以先看下週提醒長什麼樣子（不推播）。
+3. 下週動態網頁：GET /team-leave/week?k=xxx（手機版，放在官方帳號選單；不推播）。
+   查看密碼 TEAM_LEAVE_VIEW_KEY（沒設就用 TEAM_LEAVE_KEY）。
+4. 群組指令（main.py）：/leave settarget → 週日推到這個群組；/leave 或「下週動態」→ 立刻回下週動態。
 
 密碼：環境變數 TEAM_LEAVE_KEY（Render 與 Streamlit Secrets 要填同一組）。
 資料表 team_leave 跟龍蝦在同一個 Supabase（DATABASE_URL），直接用龍蝦的 engine 查。
@@ -15,7 +17,7 @@ import os
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from linebot.models import TextSendMessage
 from sqlalchemy import text
 
@@ -25,6 +27,8 @@ WARN_LIMIT = 3  # 同一天全天不在達幾人就加註
 
 _engine = None
 _bot = None
+_eln_bot = None
+_load_targets = None
 
 
 def _key() -> str:
@@ -132,16 +136,42 @@ def build_week_text(today: date | None = None) -> str:
 
 
 def job_team_leave_weekly():
-    """每週日 21:00：推下週動態給 Albert"""
+    """每週日 21:00：推下週動態到科群組（/leave settarget 設定的地方）；沒設定就推給 Albert"""
     try:
-        _push(build_week_text())
+        msg = build_week_text()
+        t = _load_targets() if _load_targets else {}
+        tgt = (t or {}).get("team_leave")
+        if tgt:
+            api = _eln_bot if ((t or {}).get("team_leave_bot") == "eln" and _eln_bot is not None) else _bot
+            api.push_message(tgt, TextSendMessage(text=msg[:4900]))
+        else:
+            _push(msg)
     except Exception as e:
         print(f"[TeamLeave weekly] {e}")
 
 
-def register(app, line_bot_api, engine):
-    global _engine, _bot
-    _engine, _bot = engine, line_bot_api
+def _view_key() -> str:
+    return os.getenv("TEAM_LEAVE_VIEW_KEY", "").strip() or _key()
+
+
+def week_html() -> str:
+    import html as _h
+    body = _h.escape(build_week_text())
+    return f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>下週動態｜Fixed Income 辦公室</title>
+<style>body{{margin:0;background:#F4F6FA;font-family:-apple-system,"PingFang TC","Noto Sans TC",sans-serif;color:#0B2545}}
+.wrap{{max-width:560px;margin:0 auto;padding:22px 16px}}
+.card{{background:#fff;border-radius:16px;padding:20px 18px;box-shadow:0 2px 10px rgba(11,37,69,.08);border-top:6px solid #C9A227}}
+pre{{white-space:pre-wrap;font:inherit;font-size:17px;line-height:1.7;margin:0}}
+.foot{{color:#8A93A3;font-size:13px;text-align:center;margin-top:14px}}</style></head>
+<body><div class="wrap"><div class="card"><pre>{body}</pre></div>
+<div class="foot">Fixed Income 辦公室｜要登記請到預排休假表</div></div></body></html>"""
+
+
+def register(app, line_bot_api, engine, load_targets=None, eln_bot=None):
+    global _engine, _bot, _load_targets, _eln_bot
+    _engine, _bot, _load_targets, _eln_bot = engine, line_bot_api, load_targets, eln_bot
 
     @app.post("/team-leave/notify")
     async def team_leave_notify(req: Request):
@@ -162,7 +192,9 @@ def register(app, line_bot_api, engine):
         return {"ok": True}
 
     @app.get("/team-leave/week")
-    def team_leave_week(key: str = ""):
-        if not _key() or key != _key():
+    def team_leave_week(key: str = "", k: str = ""):
+        """預覽下週動態。?k=查看用密碼（TEAM_LEAVE_VIEW_KEY）→ 手機版網頁，給官方帳號選單用"""
+        given = k or key
+        if not _view_key() or given not in (_view_key(), _key()):
             return PlainTextResponse("unauthorized", status_code=403)
-        return PlainTextResponse(build_week_text())
+        return HTMLResponse(week_html())
