@@ -1004,7 +1004,7 @@ FEATURED_ANCHOR = datetime(2026, 12, 1).date()   # 這天主推清單第一檔
 
 
 def get_featured_bond(today=None):
-    """依工作日輪流挑一檔主推;清單空的就回 None。"""
+    """依日報發送日(週一~週六)輪流挑一檔主推,每份日報都不同;清單空的就回 None。"""
     if not FEATURED_BONDS:
         return None
     from datetime import timedelta
@@ -1014,7 +1014,7 @@ def get_featured_bond(today=None):
     n, d = 0, FEATURED_ANCHOR
     while d != today:
         d += timedelta(days=step)
-        if d.weekday() < 5:
+        if d.weekday() < 6:          # 日報週一~週六都發,週六也要換一檔
             n += step
     return FEATURED_BONDS[n % len(FEATURED_BONDS)]
 
