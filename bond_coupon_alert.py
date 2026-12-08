@@ -205,6 +205,7 @@ def read_bonds(path):
             elif h == "債券名稱": col.setdefault("name", i)
             elif h == "幣別": col.setdefault("ccy", i)
             elif h.startswith("債券評等") or h.startswith("信用評等") or h == "評等": col.setdefault("sp", i)
+            elif h.upper().startswith("S&P") or h.startswith("標準普爾"): col.setdefault("sp", i)  # 標題列直接寫 S&P／Moody／Fitch
             elif h == "債券順位": col.setdefault("seniority", i)
             elif h == "BidPrice": col.setdefault("bid", i)
             elif h == "剩餘年期": col.setdefault("years", i)
@@ -223,7 +224,7 @@ def read_bonds(path):
         # 評等欄找不到時，改用下一列（評等副標題列）的「S&P」位置
         if "sp" not in col and hdr_idx + 1 < len(rows) and rows[hdr_idx + 1]:
             for i, c in enumerate(rows[hdr_idx + 1]):
-                if isinstance(c, str) and ("S&P" in c.upper() or "標準普爾" in c):
+                if isinstance(c, str) and ("S&P" in c.upper() or "標準普爾" in c or "評等" in c):
                     col["sp"] = i
                     break
         for r in rows[hdr_idx + 2:]:          # 跳過評等副標題列
