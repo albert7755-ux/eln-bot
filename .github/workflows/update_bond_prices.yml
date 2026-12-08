@@ -24,11 +24,16 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install Chrome
+        # GitHub 的 Ubuntu 主機已移除 apt-key（2026/11 起舊寫法失敗）；主機通常已內建 Chrome，有就直接用
         run: |
-          wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | sudo apt-key add -
-          echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" | sudo tee /etc/apt/sources.list.d/google-chrome.list
-          sudo apt-get update
-          sudo apt-get install -y google-chrome-stable
+          if command -v google-chrome >/dev/null 2>&1; then
+            google-chrome --version
+          else
+            wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | sudo gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg
+            echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] http://dl.google.com/linux/chrome/deb/ stable main" | sudo tee /etc/apt/sources.list.d/google-chrome.list
+            sudo apt-get update
+            sudo apt-get install -y google-chrome-stable
+          fi
       - name: Install Python dependencies
         run: |
           pip install selenium webdriver-manager gspread google-auth pandas requests beautifulsoup4 websocket-client
