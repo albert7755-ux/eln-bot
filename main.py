@@ -138,7 +138,7 @@ BOND_GROUP_HELP = (
     "海外債專區指令\n"
     "━━━━━━━━━━━━━━━\n"
     "⏰ 每天自動推播\n"
-    "06:38 債券市場日報　06:45 配息雷達　06:50 信評新聞\n"
+    "06:20 配息雷達　06:25 債券市場日報　06:50 信評新聞\n"
     "\n📅 配息雷達\n"
     "/coupon → 3個營業日內截止的配息債＋30天內到期\n"
     "/coupon 7 → 改看7個營業日內\n"
@@ -323,7 +323,7 @@ def price_movers(days_back=1, threshold_pct=2.0, top_n=15):
 def check_bond_alerts(bot_api=None, source="upload"):
     """
     比對所有 active 的到價條件；命中就推播給設定者並關閉該條件（一次性）。
-    在『上傳新報價檔』與『每日 06:45』各跑一次。回傳命中數。
+    在『上傳新報價檔』與『每日 06:20』各跑一次。回傳命中數。
     """
     bot_api = bot_api or line_bot_api
     if not (_BOND_RADAR_OK and BOND_PRICE_FILE.exists()):
@@ -447,6 +447,16 @@ engine = create_engine(
     max_overflow=2,
     connect_args={"connect_timeout": 8},   # DB 掛掉時 8 秒內失敗,不要吊著
 )
+
+# 固收科動態表（team-leave）→ 新增/刪除即時通知、週日 21:00 下週動態
+try:
+    from team_leave_notify import register as _team_leave_register, job_team_leave_weekly, job_team_leave_daily, build_week_text as _team_leave_week_text
+    _team_leave_register(app, line_bot_api, engine)
+except Exception as _e:
+    print(f"[TeamLeave] 載入失敗: {_e}")
+    job_team_leave_weekly = None
+    job_team_leave_daily = None
+    _team_leave_week_text = None
 
 
 def db_soft(default=None, label=""):
@@ -1977,6 +1987,40 @@ def handle_text_message(event):
                 _bot_api.reply_message(event.reply_token, TextSendMessage(
                     text="群島留言通知：\n/island settarget → 新留言通知到這裡\n/island settarget off → 取消"))
             return
+        # ── 固收科動態表：/leave settarget（Albert 設定週日推播群組）；/leave、下週動態 → 回下週動態 ──
+        if _team_leave_week_text is not None and (tl.startswith("/leave") or text_raw in ("下週動態", "下周動態")):
+            _albert = os.getenv("LINE_USER_ID", "")
+            _sender = getattr(event.source, "user_id", None)
+            _targets = load_targets() or {}
+            _here = (event.source.group_id if event.source.type == "group"
+                     else event.source.room_id if event.source.type == "room" else _sender)
+            _parts = tl.split()
+            if len(_parts) > 1 and _parts[1] == "settarget":
+                if not _albert or _sender != _albert:
+                    return
+                if len(_parts) > 2 and _parts[2] == "off":
+                    _targets.pop("team_leave", None)
+                    save_targets(_targets)
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text="🔕 已取消：週日下週動態改回只推給阿堡。"))
+                else:
+                    _targets["team_leave"] = _here
+                    _targets["team_leave_bot"] = "eln" if (eln_group_bot_api is not None and _bot_api is eln_group_bot_api) else "main"
+                    save_targets(_targets)
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(
+                        text="✅ 已設定：每週日 21:00 會把「下週固收科動態」推到這裡。\n隨時打 /leave 或「下週動態」也能查。\n取消請打 /leave settarget off"))
+                return
+            # 只有科群組或阿堡本人能查（理專查不到科內行蹤）
+            if _here != _targets.get("team_leave") and _sender != _albert:
+                if text_raw in ("下週動態", "下周動態"):
+                    pass  # 一般聊天剛好打到這四個字，別打擾
+                else:
+                    return
+            else:
+                try:
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text=_team_leave_week_text()[:4900]))
+                except Exception as _e:
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text=f"❌ 讀取動態表失敗：{str(_e)[:150]}"))
+                return
         # ── 海外債「查價群」：只回 /price 與 /help，其他一律靜默 ──
         if is_group and is_bond_query_group(ck):
             if not tl.startswith("/"):
@@ -4121,7 +4165,7 @@ def handle_text_message(event):
             arg = raw_cmd.split(" ", 1)[1].strip() if " " in raw_cmd else ""
             chat_id = ck.split(":", 1)[1]
             usage = ("🎯 到價通知用法：\n/bondalert 蘋果 2043 ytm>5.2\n/bondalert US037833 offer<90\n/bondalert 蘋果9 ytm>=5\n"
-                     "/bondalert list → 我的條件\n/bondalert del 3 → 刪除 #3\n（每次更新報價檔＋每天 06:45 檢查，命中推播一次後自動關閉）")
+                     "/bondalert list → 我的條件\n/bondalert del 3 → 刪除 #3\n（每次更新報價檔＋每天 06:20 檢查，命中推播一次後自動關閉）")
             if not arg:
                 _bot_api.reply_message(event.reply_token, TextSendMessage(text=usage)); return
             al = arg.lower()
@@ -4168,7 +4212,7 @@ def handle_text_message(event):
                                    {"c": chat_id, "i": b["isin"], "n": b["name"], "f": field, "o": op, "t": thr, "v": cur}).scalar()
             _bot_api.reply_message(event.reply_token, TextSendMessage(
                 text=f"✅ 已設定到價通知 #{aid}\n{b['name']}（{b['isin']}）\n條件：{field.upper()} {op} {thr}\n目前：Offer {b['offer']}｜YTM {b['ytm']}\n"
-                     f"每次更新報價檔＋每天 06:45 檢查，命中會推播一次。/bondalert list 查看"))
+                     f"每次更新報價檔＋每天 06:20 檢查，命中會推播一次。/bondalert list 查看"))
             return
         if cmd == "issuer" or cmd.startswith("issuer "):
             # /issuer 蘋果   → 該發行機構簡介 + 架上所有債券（模糊搜尋，不限配息中）
@@ -4214,7 +4258,7 @@ def handle_text_message(event):
             arg = parts[1].lower() if len(parts) > 1 else ""
             _today = datetime.now(TZ_TAIPEI).date()
             if arg in ("settarget", "設定推播"):
-                # 在海外債群組裡打 /coupon settarget → 每天 06:45 配息雷達推到這個群
+                # 在海外債群組裡打 /coupon settarget → 每天 06:20 配息雷達推到這個群
                 targets = load_targets()
                 if event.source.type == "group":
                     tid, ttype = event.source.group_id, "group"
@@ -4226,7 +4270,7 @@ def handle_text_message(event):
                 targets["bond_type"] = ttype
                 save_targets(targets)
                 _bot_api.reply_message(event.reply_token, TextSendMessage(
-                    text=f"✅ 已設定：每天 06:45 海外債配息雷達推播到這個{'群組' if ttype != 'user' else '對話'}。\n取消請打 /coupon settarget off"))
+                    text=f"✅ 已設定：每天 06:20 海外債配息雷達推播到這個{'群組' if ttype != 'user' else '對話'}。\n取消請打 /coupon settarget off"))
                 return
             if arg in ("off",) or (len(parts) > 2 and parts[1].lower() == "settarget" and parts[2].lower() == "off"):
                 targets = load_targets()
@@ -4235,19 +4279,19 @@ def handle_text_message(event):
                 _bot_api.reply_message(event.reply_token, TextSendMessage(text="✅ 已取消群組推播，之後只推給 Albert 個人。"))
                 return
             if arg in ("subscribe", "sub", "訂閱"):
-                # 理專在一對一私訊裡打 /coupon subscribe → 每天 06:45 個別收到配息雷達
+                # 理專在一對一私訊裡打 /coupon subscribe → 每天 06:20 個別收到配息雷達
                 if event.source.type != "user":
                     _bot_api.reply_message(event.reply_token, TextSendMessage(text="請私訊 Albert Claw 打 /coupon subscribe 訂閱個人推播；群組請用 /coupon settarget。"))
                     return
                 targets = load_targets()
                 subs = targets.get("bond_subscribers", [])
                 if event.source.user_id in subs:
-                    _bot_api.reply_message(event.reply_token, TextSendMessage(text="你已經訂閱過了 ✅ 每天 06:45 會收到海外債配息雷達。\n取消請打 /coupon unsubscribe"))
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text="你已經訂閱過了 ✅ 每天 06:20 會收到海外債配息雷達。\n取消請打 /coupon unsubscribe"))
                     return
                 subs.append(event.source.user_id)
                 targets["bond_subscribers"] = subs
                 save_targets(targets)
-                _bot_api.reply_message(event.reply_token, TextSendMessage(text=f"✅ 訂閱成功！每天 06:45（週一～五）會收到海外債配息雷達。\n目前訂閱人數：{len(subs)}\n取消請打 /coupon unsubscribe"))
+                _bot_api.reply_message(event.reply_token, TextSendMessage(text=f"✅ 訂閱成功！每天 06:20（週一～五）會收到海外債配息雷達。\n目前訂閱人數：{len(subs)}\n取消請打 /coupon unsubscribe"))
                 return
             if arg in ("unsubscribe", "unsub", "取消訂閱"):
                 targets = load_targets()
@@ -5827,7 +5871,7 @@ def build_issuer_hist_map(isins, days=30):
     return out
 
 def job_bond_coupon_radar():
-    """每天 06:45 推播海外債配息雷達給 Albert（週一～週五）"""
+    """每天 06:20 推播海外債配息雷達給 Albert（週一～週五）"""
     now = datetime.now(TZ_TAIPEI_PYTZ)
     write_job_log("海外債配息雷達", "started", now.strftime('%Y-%m-%d %H:%M'))
     user_id = os.getenv("LINE_USER_ID", "")
@@ -5942,12 +5986,21 @@ def job_island_board_watch():
         print(f"[IslandBoardWatch] {e}")
 
 
+# 動態表模組需要 load_targets / ELN bot，這兩個在上面才定義，這裡補給它
+try:
+    import team_leave_notify as _tln
+    _tln._load_targets = load_targets
+    _tln._eln_bot = eln_group_bot_api
+except Exception as _e:
+    print(f"[TeamLeave] 補設定失敗: {_e}")
+
+
 def start_scheduler():
     scheduler = BackgroundScheduler(timezone=TZ_TAIPEI_PYTZ)
     # DB 自動復原:啟動時連不上的話,每分鐘重試建表,恢復後不必重新部署
     scheduler.add_job(_job_db_recover, IntervalTrigger(minutes=1, timezone=TZ_TAIPEI_PYTZ),
                       id="db_recover", name="資料庫復原檢查")
-    scheduler.add_job(job_bond_coupon_radar, CronTrigger(day_of_week="mon-fri", hour=6, minute=25, timezone=TZ_TAIPEI_PYTZ), id="bond_coupon_radar", name="海外債配息雷達")
+    scheduler.add_job(job_bond_coupon_radar, CronTrigger(day_of_week="mon-fri", hour=6, minute=20, timezone=TZ_TAIPEI_PYTZ), id="bond_coupon_radar", name="海外債配息雷達")
     scheduler.add_job(job_bond_rating_news, CronTrigger(day_of_week="mon-fri", hour=6, minute=50, timezone=TZ_TAIPEI_PYTZ), id="bond_rating_news", name="信評新聞雷達")
     scheduler.add_job(job_drive_cleanup, CronTrigger(day_of_week="sun", hour=3, minute=0, timezone=TZ_TAIPEI_PYTZ), id="drive_cleanup", name="Drive清理")
     scheduler.add_job(job_econ_watch, IntervalTrigger(minutes=10, timezone=TZ_TAIPEI_PYTZ), id="econ_watch", name="經濟數據監控")
@@ -5955,13 +6008,17 @@ def start_scheduler():
     scheduler.add_job(job_econ_watch_hot, IntervalTrigger(minutes=2, timezone=TZ_TAIPEI_PYTZ), id="econ_watch_hot", name="經濟數據監控(加密)")
     scheduler.add_job(job_weekly_review, CronTrigger(day_of_week="fri", hour=17, minute=30, timezone=TZ_TAIPEI_PYTZ), id="weekly_review", name="本週回顧")
     scheduler.add_job(job_daily_report, CronTrigger(day_of_week="mon-sat", hour=6, minute=40, timezone=TZ_TAIPEI_PYTZ), id="daily_report", name="財經日報")
-    scheduler.add_job(job_bond_daily_report, CronTrigger(day_of_week="mon-sat", hour=6, minute=30, timezone=TZ_TAIPEI_PYTZ), id="bond_daily_report", name="債券日報")
+    scheduler.add_job(job_bond_daily_report, CronTrigger(day_of_week="mon-sat", hour=6, minute=25, timezone=TZ_TAIPEI_PYTZ), id="bond_daily_report", name="債券日報")
     scheduler.add_job(job_auto_tracking, CronTrigger(day_of_week="mon-sat", hour=7, minute=0, timezone=TZ_TAIPEI_PYTZ), id="auto_tracking", name="ELN自動追蹤")
     scheduler.add_job(job_alert_monitor, IntervalTrigger(minutes=15), id="alert_monitor", name="價格警示")
     scheduler.add_job(job_spending_report, CronTrigger(hour=9, minute=0, timezone=TZ_TAIPEI_PYTZ), id="spending_report", name="月度消費明細")
     scheduler.add_job(job_mail_monitor, IntervalTrigger(minutes=15, start_date=datetime.now(TZ_TAIPEI_PYTZ).replace(second=0, microsecond=0) + timedelta(minutes=5)), id="mail_monitor", name="郵件監控")
     scheduler.add_job(job_article_reminder, CronTrigger(day_of_week="mon", hour=8, minute=30, timezone=TZ_TAIPEI_PYTZ), id="article_reminder", name="未讀文章提醒")
     scheduler.add_job(job_fund_nav_update, CronTrigger(day_of_week="mon-fri", hour=9, minute=0, timezone=TZ_TAIPEI_PYTZ), id="fund_nav_update", name="基金淨值更新")
+    if job_team_leave_weekly is not None:
+        scheduler.add_job(job_team_leave_weekly, CronTrigger(day_of_week="sun", hour=21, minute=0, timezone=TZ_TAIPEI_PYTZ), id="team_leave_weekly", name="固收科下週動態")
+    if job_team_leave_daily is not None:
+        scheduler.add_job(job_team_leave_daily, CronTrigger(day_of_week="mon-fri", hour=7, minute=5, timezone=TZ_TAIPEI_PYTZ), id="team_leave_daily", name="固收科今日動態")
     scheduler.start()
     print("[Scheduler] 排程啟動完成 ✅")
     return scheduler

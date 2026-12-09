@@ -41,7 +41,7 @@ def sync_quotes_to_island(path: str, snap_date=None) -> str:
                 "bid": _s(b.get("bid")), "ytm": _s(b.get("ytm")),
                 "maturity": mat.isoformat() if hasattr(mat, "isoformat") else _s(mat),
                 "years": _s(b.get("years")), "risk": _s(b.get("risk")), "min_amt": _s(b.get("min_amt")),
-                "remark": b.get("remark", ""),
+                "remark": b.get("remark", ""), "ltv": _s(b.get("ltv")),
             })
         d = (snap_date or datetime.now().date())
         payload = {"date": d.isoformat(), "updated": datetime.now().isoformat(timespec="seconds"),

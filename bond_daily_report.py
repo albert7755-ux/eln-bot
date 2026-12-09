@@ -543,7 +543,16 @@ def get_bond_market_data():
     }
 
     # ── 先拿財政部曲線,它的日期就是「這份報告在講哪一個交易日」的基準 ──
+    # 2026/12/5:財政部常在美東傍晚才更新,06:30 抓到的可能還是前一天的。
+    # 以前把「曲線日期比預期舊」當成美國休市,結果把正常交易的 12/4(非農日)寫成休市、
+    # 整份用 12/3 的舊數字。現在:休市只看假日表;曲線過時就等一下重抓,還是舊的就丟掉改走備援。
+    # 不等待(2026/12/7 阿堡:等財政部會讓手動 /bonddaily 卡好幾分鐘);過時就直接走備援
+    expected = _expected_us_session(datetime.now(pytz.timezone("Asia/Taipei")))
     curve = get_treasury_curve()
+    cd = _parse_curve_date(curve)
+    if cd is None or cd < expected:
+        print(f"[BondDaily] 財政部曲線日期 {cd} 早於應有交易日 {expected},改走 yfinance + FRED 備援")
+        curve = None
     anchor = None
     if curve and curve.get("date"):
         try:
@@ -554,7 +563,7 @@ def get_bond_market_data():
             except Exception:
                 anchor = None
     if anchor is None:
-        anchor = _last_us_trading_day(datetime.now(pytz.timezone("Asia/Taipei")).date())
+        anchor = expected
     print(f"[BondDaily] 行情基準日 = {anchor}")
 
     results = {"ANCHOR_DATE": anchor}
@@ -636,25 +645,52 @@ def _last_us_trading_day(today_tw):
     return d
 
 
+def _us_bond_holiday(d):
+    """美國債市休市日(market_calendar 的 USD 表,SIFMA 建議休市日);讀不到表就當沒休市。"""
+    try:
+        from market_calendar import holiday_name
+        return holiday_name(d, "USD")
+    except Exception as e:
+        print(f"[BondDaily] 讀美國假日表失敗(當作沒休市): {e}")
+        return None
+
+
+def _expected_us_session(today_tw):
+    """昨晚真正有開盤的美債交易日:先退到前一個平日,再跳過美國債市假日。"""
+    from datetime import timedelta as _td
+    d = _last_us_trading_day(today_tw)
+    while d.weekday() >= 5 or _us_bond_holiday(d):
+        d -= _td(days=1)
+    return d
+
+
+def _parse_curve_date(curve):
+    """財政部曲線的日期字串 → date;沒有或格式不明回 None。"""
+    from datetime import datetime as _dt
+    raw = (curve or {}).get("date")
+    if not raw:
+        return None
+    for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m/%d/%y"):
+        try:
+            return _dt.strptime(str(raw).strip(), fmt).date()
+        except Exception:
+            continue
+    return None
+
+
 def detect_us_closed(data, today_tw):
     """
-    比對財政部曲線日期與『昨晚應有的交易日』,不一致代表美債昨晚休市(假日)。
-    回傳 (is_closed, expected_date, actual_date) ; actual_date 可能為 None
+    美債昨晚有沒有休市。只看美國債市假日表——資料源晚更新不等於休市
+    (2026/12/5 把正常交易的 12/4 誤判成休市)。
+    回傳 (is_closed, expected_date, actual_date):
+      expected = 昨晚原本該開盤的平日;actual = 數據實際對應的交易日
     """
-    from datetime import datetime as _dt
-    src = data.get("CURVE_SOURCE") or {}
-    raw = src.get("date")
-    actual = None
-    if raw:
-        for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%m/%d/%y"):
-            try:
-                actual = _dt.strptime(str(raw).strip(), fmt).date(); break
-            except Exception:
-                continue
     expected = _last_us_trading_day(today_tw)
-    if actual is None:
+    if not _us_bond_holiday(expected):
         return False, expected, None
-    return actual < expected, expected, actual
+    actual = data.get("ANCHOR_DATE") or _parse_curve_date(data.get("CURVE_SOURCE")) \
+        or _expected_us_session(today_tw)
+    return True, expected, actual
 
 
 def build_bond_snapshot(data):
@@ -968,7 +1004,7 @@ FEATURED_ANCHOR = datetime(2026, 12, 1).date()   # 這天主推清單第一檔
 
 
 def get_featured_bond(today=None):
-    """依工作日輪流挑一檔主推;清單空的就回 None。"""
+    """依日報發送日(週一~週六)輪流挑一檔主推,每份日報都不同;清單空的就回 None。"""
     if not FEATURED_BONDS:
         return None
     from datetime import timedelta
@@ -978,7 +1014,7 @@ def get_featured_bond(today=None):
     n, d = 0, FEATURED_ANCHOR
     while d != today:
         d += timedelta(days=step)
-        if d.weekday() < 5:
+        if d.weekday() < 6:          # 日報週一~週六都發,週六也要換一檔
             n += step
     return FEATURED_BONDS[n % len(FEATURED_BONDS)]
 
@@ -1285,7 +1321,18 @@ def generate_bond_commentary(snapshot_text: str) -> str:
         return client.messages.create(**kw)
 
     def _text_of(msg):
-        return "".join(b.text for b in msg.content if hasattr(b, "text"))
+        # 2026/12/7:開 web_search 時,AI 常在搜尋「之前」先打一份大綱草稿(也帶【標籤】),
+        # 搜完才寫正式版。以前把全部文字接起來、解析又只取第一個標籤 → 送出的是草稿。
+        # 現在只取最後一次搜尋之後的文字;那段沒有完整標籤才退回全部文字。
+        blocks = list(getattr(msg, "content", []) or [])
+        tool_idx = [i for i, b in enumerate(blocks)
+                    if getattr(b, "type", "") in ("server_tool_use", "web_search_tool_result", "tool_use")]
+        all_txt = "".join(b.text for b in blocks if hasattr(b, "text"))
+        if tool_idx:
+            final = "".join(b.text for b in blocks[tool_idx[-1] + 1:] if hasattr(b, "text"))
+            if "操作思維" in final and "殖利率動向" in final:
+                return final
+        return all_txt
 
     try:
         message = _call([{"role": "user", "content": prompt}])
@@ -1349,7 +1396,8 @@ def parse_sections(text: str) -> dict:
         canon = alias_to_canon[m.group(1)]
         end = hits[i + 1].start() if i + 1 < len(hits) else len(t)
         body = t[m.end():end].strip()
-        if body and canon not in out:            # 同名標籤只取第一個有內容的
+        # 同名標籤出現多次(草稿+正式版)時取內容最長的那份,草稿大綱通常很短
+        if body and len(body) > len(out.get(canon, "")):
             out[canon] = body
     return out
 
