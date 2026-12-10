@@ -4916,8 +4916,8 @@ def _hot_top3_job(image_data: bytes, albert_uid: str):
         t = load_targets() or {}
         gid = t.get("hot")
         unmatched = [b["name"] for b in bonds if not b.get("matched")]
-        note = ("\n（以下債券在報價檔找不到，數字是直接從截圖讀的，請再看一下：" + "、".join(unmatched) + "）"
-                if unmatched else "\n（數字已用最新報價檔核對）")
+        note = ("\n（以下債券不在最新報價檔，圖上寫「條件請洽總行」：" + "、".join(unmatched) + "）"
+                if unmatched else "\n（條件皆取自最新報價檔）")
         if gid:
             api = eln_group_bot_api if (t.get("hot_bot") == "eln" and eln_group_bot_api is not None) else line_bot_api
             api.push_message(gid, img_msg)

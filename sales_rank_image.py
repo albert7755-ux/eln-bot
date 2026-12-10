@@ -77,7 +77,8 @@ def render_top3(bonds, date_label, out_path, title=None):
         nx = x0 + 160
         nsize = _fit(d, b["name"], 48, x1 - nx - 30, bold=True)
         _text(d, (nx, y + 40), b["name"], nsize, bold=True)
-        _text(d, (nx, y + 104), f"{b.get('isin', '')}　{b.get('code', '')}", 28, fill=MUTED)
+        _ccy = f"　{b['ccy']}" if b.get("ccy") else ""
+        _text(d, (nx, y + 104), f"{b.get('isin', '')}　{b.get('code', '')}{_ccy}", 28, fill=MUTED)
         if b.get("tag"):
             tsize = _fit(d, b["tag"], 28, x1 - nx - 70)
             tw = d.textlength(b["tag"], font=_font(tsize))
@@ -85,9 +86,12 @@ def render_top3(bonds, date_label, out_path, title=None):
             _text(d, (nx + 16, y + 173), b["tag"], tsize, fill=ACCENT, anchor="lm")
 
         # 條件格(3 欄 × 2 列)
+        def _v(k, suffix=""):
+            v = str(b.get(k) or "").strip()
+            return f"{v}{suffix}" if v else "—"
         cells = [
-            ("票面利率", f"{b['coupon']}%"), ("配息", b["freq"]), ("Offer Price", b["price"]),
-            ("YTM/YTC", f"{b['ytm']}%"), ("到期日", b["maturity"]), ("評等 S&P/穆迪/惠譽", b["rating"]),
+            ("票面利率", _v("coupon", "%")), ("配息", _v("freq")), ("Offer Price", _v("price")),
+            ("YTM/YTC", _v("ytm", "%")), ("到期日", _v("maturity")), ("評等 S&P/穆迪/惠譽", _v("rating")),
         ]
         gx, gy = x0 + 40, y + 222
         cw = (x1 - x0 - 80) / 3

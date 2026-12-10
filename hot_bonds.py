@@ -3,11 +3,11 @@
 hot_bonds.py — 昨日海外債熱銷 TOP3~5:截圖 → 讀出前幾名 → 用報價檔校正 → 畫圖
 ==========================================================================
 流程(2026/12/10 阿堡):
-  1. 阿堡在私訊打 /熱銷,再傳一張截圖(報價檔格式,由上往下就是第1、2、3名)
-  2. AI 讀截圖,抓出三檔的 ISIN 與條件
-  3. 用最新的 Bond Pricing 報價檔,依 ISIN 把數字換成報價檔上的正確值
-     (AI 讀圖偶爾會看錯數字;報價檔才是準的。報價檔找不到才用 AI 讀到的)
-  4. sales_rank_image 畫成一張圖,由 main.py 推到大群
+  1. 阿堡在私訊打 /熱銷,再傳一張截圖/翻拍(欄位:銷量排名、ISIN、債券代碼、債券名稱、銷量)
+  2. AI 讀圖,只抓名次、ISIN、代碼、名稱(不讀銷量)
+  3. 票面利率、價格、YTM、到期日、評等、幣別全部從最新的 Bond Pricing 報價檔依 ISIN 帶入
+     (ISIN 對不到時改用 WMBB 代碼對);報價檔找不到的那一檔就不推,私訊告訴阿堡
+  4. AI 依報價檔『備註』寫一句結構說明,sales_rank_image 畫成一張圖,由 main.py 推到大群
 
 只秀前三名的債券本身,不放理專姓名、分行、銷售金額。
 """
@@ -34,18 +34,16 @@ def extract_from_screenshot(image_bytes: bytes) -> list:
     import anthropic
     client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
     prompt = (
-        "這是一張台灣銀行海外債報價表的截圖。由上往下每一列依序就是昨日熱銷第1、2、3…名(最多5列)。\n"
-        "請逐列讀出,只回傳 JSON 陣列(不要任何說明文字、不要 markdown),每個元素格式:\n"
-        '{"isin":"", "code":"", "name":"", "coupon":"", "freq":"", "price":"", "ytm":"", '
-        '"maturity":"YYYY/MM/DD", "rating":"S&P / Moody / Fitch", "tag":""}\n'
+        "這是一張海外債『昨日熱銷排行』的截圖或手機翻拍照(常見欄位:銷量排名、ISIN、債券代碼、債券名稱、銷量;"
+        "也可能是報價表格式)。請依名次讀出前幾名(最多5名)。\n"
+        "只回傳 JSON 陣列(不要任何說明文字、不要 markdown),依名次由第1名開始,每個元素:\n"
+        '{"rank":1, "isin":"", "code":"", "name":""}\n'
         "規則:\n"
-        "- 數字照圖上抄,看不清楚就留空字串,不可猜。\n"
-        "- isin 是 12 碼(例如 US025816EM76);code 是 WMBB 開頭的產品代碼。\n"
-        "- rating 用『 / 』隔開三家,沒有的寫 -(例如 A- / A3 / -)。\n"
-        "- tag:根據該列『備註』與票面利率,寫一句 20 字以內的結構說明,"
-        "例如「前10年固定 4.804%，2035/10 起轉浮動」「固定利率・約 6 年到期」「票息 5.0%，發行機構每季可提前買回」;"
-        "備註只寫 W-8BEN 或 Make Whole Call 這類行政事項時,就寫固定利率加剩餘年期。\n"
-        "- 最多 5 檔,依截圖由上往下的順序,截圖有幾列就回幾檔。"
+        "- 有『排名』欄就照排名欄;沒有就照由上往下的順序。\n"
+        "- isin 是 12 碼英數(例如 US912810UE63、AU0000300535、XS0461626250),逐字照抄,"
+        "特別注意 0/O、1/I、5/S、8/B 不要看錯;看不清楚就留空字串,不可猜。\n"
+        "- code 是 WMBB 開頭的產品代碼;name 是債券中文名稱(例如 美國公債42)。\n"
+        "- 銷量、金額一律不用回傳。"
     )
     resp = client.messages.create(
         model="claude-sonnet-4-6", max_tokens=1500, temperature=0,
@@ -63,6 +61,10 @@ def extract_from_screenshot(image_bytes: bytes) -> list:
         items = json.loads(m.group())
     except Exception:
         return []
+    try:
+        items.sort(key=lambda x: int(x.get("rank") or 99) if isinstance(x, dict) else 99)
+    except Exception:
+        pass
     out = []
     for it in items[:5]:
         if not isinstance(it, dict):
@@ -86,18 +88,30 @@ def _num(v, nd=None):
 
 def enrich_with_pricing(bonds: list, pricing_path) -> list:
     """依 ISIN 用報價檔的數字覆蓋 AI 讀到的;回傳同一份 list,每檔加 matched=True/False。"""
-    table = {}
+    table, by_code = {}, {}
     try:
         if pricing_path and os.path.exists(str(pricing_path)):
             from bond_coupon_alert import read_bonds
-            table = {b["isin"]: b for b in read_bonds(str(pricing_path))}
+            for r in read_bonds(str(pricing_path)):
+                table[r["isin"]] = r
+                if r.get("code"):
+                    by_code[str(r["code"]).strip().upper()] = r
     except Exception as e:
-        print(f"[HotBonds] 讀報價檔失敗(改用截圖數字): {e}")
+        print(f"[HotBonds] 讀報價檔失敗: {e}")
     for b in bonds:
         p = table.get(b.get("isin", ""))
+        if not p and b.get("code"):
+            # ISIN 讀錯一兩個字時,改用 WMBB 代碼對;對到就以報價檔的 ISIN 為準
+            p = by_code.get(b["code"].upper().replace(" ", ""))
+            if p:
+                b["isin"] = p["isin"]
         b["matched"] = bool(p)
         if not p:
             continue
+        b["remark"] = p.get("remark", "")
+        b["years"] = p.get("years")
+        if p.get("ccy"):
+            b["ccy"] = str(p["ccy"]).strip()
         b["name"] = p.get("name") or b.get("name", "")
         b["code"] = str(p.get("code") or b.get("code", "")).strip()
         if p.get("coupon") not in (None, ""):
@@ -115,6 +129,43 @@ def enrich_with_pricing(bonds: list, pricing_path) -> list:
     return bonds
 
 
+def add_tags(bonds: list) -> list:
+    """依報價檔的備註,替每檔寫一句 20 字內的結構說明;AI 失敗就用簡單規則。"""
+    todo = [b for b in bonds if b.get("matched") and not b.get("tag")]
+    if not todo:
+        return bonds
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
+        lines = "\n".join(
+            f"{i}. {b['name']}|幣別{b.get('ccy','')}|票面{b.get('coupon','')}%|{b.get('freq','')}配息|"
+            f"到期{b.get('maturity','')}|剩餘{b.get('years','')}年|備註:{(b.get('remark') or '')[:400]}"
+            for i, b in enumerate(todo, 1))
+        prompt = (
+            "以下是幾檔海外債的條件。請替每一檔寫一句 20 個中文字以內的『結構說明』,給理財同仁一眼看懂。\n"
+            "例:「前10年固定 4.804%，2035/10 起轉浮動」「固定利率・約 6 年到期」"
+            "「票息 5.0%，發行機構每季可提前買回」「美國公債・約 30 年到期」。\n"
+            "只根據提供的資料寫,不可加任何推薦或評價;備註只有 W-8BEN、Make Whole Call、"
+            "不銷售予某國人這類行政事項時,就寫『固定利率・約 N 年到期』。\n"
+            "只回傳 JSON 字串陣列,順序與編號相同,不要其他文字。\n\n" + lines
+        )
+        resp = client.messages.create(model="claude-sonnet-4-6", max_tokens=600, temperature=0,
+                                      messages=[{"role": "user", "content": prompt}])
+        raw = "".join(x.text for x in resp.content if hasattr(x, "text"))
+        tags = json.loads(re.search(r"\[.*\]", raw, re.S).group())
+        for b, t in zip(todo, tags):
+            b["tag"] = str(t).strip()[:30]
+    except Exception as e:
+        print(f"[HotBonds] 結構說明產生失敗,改用規則: {e}")
+    for b in todo:
+        if not b.get("tag"):
+            try:
+                b["tag"] = f"固定利率・約 {round(float(b.get('years')))} 年到期"
+            except Exception:
+                b["tag"] = ""
+    return bonds
+
+
 def problems(bonds: list) -> list:
     """自動推到 500 人大群前的防呆;有問題就不推,改私訊通知阿堡。"""
     probs = []
@@ -123,6 +174,12 @@ def problems(bonds: list) -> list:
     for i, b in enumerate(bonds, 1):
         if not ISIN_RE.match(b.get("isin", "")):
             probs.append(f"第{i}名的 ISIN 讀不清楚({b.get('isin') or '空白'})")
+        if not b.get("matched"):
+            # 熱銷榜常有剛上架、還沒進報價檔的新券:有名稱+合法 ISIN 就照樣上榜,卡片註明條件請洽總行
+            if not b.get("name"):
+                probs.append(f"第{i}名在報價檔找不到,截圖也讀不到名稱")
+            b["tag"] = "報價檔未列（可能為新券），條件請洽總行"
+            continue
         for k, lab in (("name", "名稱"), ("coupon", "票面利率"), ("price", "Offer Price"),
                        ("ytm", "YTM"), ("maturity", "到期日")):
             if not b.get(k):
@@ -153,6 +210,8 @@ def build(image_bytes: bytes, pricing_path, out_path):
     from sales_rank_image import render_top3
     bonds = enrich_with_pricing(extract_from_screenshot(image_bytes), pricing_path)
     probs = problems(bonds)
+    if not probs:
+        add_tags(bonds)
     if not probs:
         render_top3(bonds, prev_session_label(), out_path)
     return bonds, probs
