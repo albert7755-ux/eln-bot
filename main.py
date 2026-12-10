@@ -2017,7 +2017,7 @@ def handle_text_message(event):
             if is_group:
                 return
             HOT_PENDING[_hot_here] = datetime.now(TZ_TAIPEI_PYTZ) + timedelta(minutes=10)
-            _msg = "📸 請在 10 分鐘內傳熱銷截圖（由上往下就是第 1、2、3 名）。\n收到後會自動畫成 TOP3 圖並推到大群。"
+            _msg = "📸 請在 10 分鐘內傳熱銷截圖（由上往下就是第 1、2、3… 名，最多 5 名）。\n收到後會自動畫成排行圖並推到大群。"
             if not _targets.get("hot"):
                 _msg += "\n\n⚠️ 還沒設定大群：請先到大群打 /熱銷 settarget。這次只會傳給你看。"
             _bot_api.reply_message(event.reply_token, TextSendMessage(text=_msg))

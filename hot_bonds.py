@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-hot_bonds.py — 昨日海外債熱銷 TOP 3:截圖 → 讀出三檔 → 用報價檔校正 → 畫圖
+hot_bonds.py — 昨日海外債熱銷 TOP3~5:截圖 → 讀出前幾名 → 用報價檔校正 → 畫圖
 ==========================================================================
 流程(2026/12/10 阿堡):
   1. 阿堡在私訊打 /熱銷,再傳一張截圖(報價檔格式,由上往下就是第1、2、3名)
@@ -30,11 +30,11 @@ def _media_type(b: bytes) -> str:
 
 
 def extract_from_screenshot(image_bytes: bytes) -> list:
-    """AI 讀截圖,回傳依名次排好的 list(最多3檔)。讀不到回空 list。"""
+    """AI 讀截圖,回傳依名次排好的 list(最多5檔)。讀不到回空 list。"""
     import anthropic
     client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
     prompt = (
-        "這是一張台灣銀行海外債報價表的截圖。由上往下前三列就是昨日熱銷第1、2、3名。\n"
+        "這是一張台灣銀行海外債報價表的截圖。由上往下每一列依序就是昨日熱銷第1、2、3…名(最多5列)。\n"
         "請逐列讀出,只回傳 JSON 陣列(不要任何說明文字、不要 markdown),每個元素格式:\n"
         '{"isin":"", "code":"", "name":"", "coupon":"", "freq":"", "price":"", "ytm":"", '
         '"maturity":"YYYY/MM/DD", "rating":"S&P / Moody / Fitch", "tag":""}\n'
@@ -45,7 +45,7 @@ def extract_from_screenshot(image_bytes: bytes) -> list:
         "- tag:根據該列『備註』與票面利率,寫一句 20 字以內的結構說明,"
         "例如「前10年固定 4.804%，2035/10 起轉浮動」「固定利率・約 6 年到期」「票息 5.0%，發行機構每季可提前買回」;"
         "備註只寫 W-8BEN 或 Make Whole Call 這類行政事項時,就寫固定利率加剩餘年期。\n"
-        "- 最多 3 檔,依截圖由上往下的順序。"
+        "- 最多 5 檔,依截圖由上往下的順序,截圖有幾列就回幾檔。"
     )
     resp = client.messages.create(
         model="claude-sonnet-4-6", max_tokens=1500, temperature=0,
@@ -64,7 +64,7 @@ def extract_from_screenshot(image_bytes: bytes) -> list:
     except Exception:
         return []
     out = []
-    for it in items[:3]:
+    for it in items[:5]:
         if not isinstance(it, dict):
             continue
         it = {k: str(v or "").strip() for k, v in it.items()}
@@ -129,7 +129,7 @@ def problems(bonds: list) -> list:
                 probs.append(f"第{i}名缺少{lab}")
     isins = [b.get("isin") for b in bonds]
     if len(set(isins)) != len(isins):
-        probs.append("三檔裡有重複的 ISIN")
+        probs.append("名單裡有重複的 ISIN")
     return probs
 
 

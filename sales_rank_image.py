@@ -24,7 +24,7 @@ MUTED = (110, 118, 132)
 CARD = (255, 255, 255)
 LINE_C = (226, 230, 238)
 ACCENT = (31, 138, 192)
-MEDAL = [(212, 160, 23), (150, 160, 172), (184, 115, 51)]   # 金、銀、銅
+MEDAL = [(212, 160, 23), (150, 160, 172), (184, 115, 51), (31, 138, 192), (31, 138, 192)]   # 金、銀、銅、4~5名藍
 
 
 def _font(size):
@@ -43,13 +43,14 @@ def _fit(d, s, size, max_w, bold=False):
     return size
 
 
-def render_top3(bonds, date_label, out_path, title="昨日海外債熱銷 TOP 3"):
+def render_top3(bonds, date_label, out_path, title=None):
     """
-    bonds: 依名次排好的清單(最多3檔),每檔是 dict:
+    bonds: 依名次排好的清單(最多5檔,標題自動寫 TOP N),每檔是 dict:
       name, isin, code, coupon, freq, price, ytm, maturity,
       rating, min_buy, sector, tag(一句話結構說明,可空)
     """
-    bonds = list(bonds)[:3]
+    bonds = list(bonds)[:5]
+    title = title or f"昨日海外債熱銷 TOP {len(bonds)}"
     card_h = 420
     H = 280 + len(bonds) * (card_h + 32) + 70
     img = Image.new("RGB", (W, H), BG)
