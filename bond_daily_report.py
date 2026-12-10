@@ -91,6 +91,61 @@ TREASURY_COLS = {
     "US10Y": ["10 Yr"], "US20Y": ["20 Yr"], "US30Y": ["30 Yr"],
 }
 
+MARKET_SYMBOLS = {"US3M": "US3M", "US2Y": "US2Y", "US5Y": "US5Y",
+                  "US10Y": "US10Y", "US20Y": "US20Y", "US30Y": "US30Y"}
+
+
+def get_market_curve(expected_date):
+    """
+    市場收盤殖利率(CNBC 報價,與一般看盤 App 同口徑),各天期同一時間點。
+    2026/12/11:財政部曲線是美東下午 3:30 的報價,尾盤大波動(12/10 CPI 後股市尾盤重挫)拍不到,
+    日報寫「10年升1bp」,看盤 App 卻是降約 4bp → 改以市場收盤為主,財政部當備援。
+    嚴格檢查:六個天期都要有、報價日期(美東)必須是應有交易日、數值合理,否則回 None 改走財政部。
+    """
+    url = ("https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols="
+           + "%7C".join(MARKET_SYMBOLS.values())
+           + "&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1")
+    try:
+        resp = requests.get(url, headers=JGB_HEADERS, timeout=15)
+        resp.raise_for_status()
+        js = resp.json()
+        quotes = (js.get("FormattedQuoteResult") or {}).get("FormattedQuote") or []
+        if isinstance(quotes, dict):
+            quotes = [quotes]
+        by_sym = {str(q.get("symbol", "")).upper(): q for q in quotes}
+
+        def num(v):
+            try:
+                return float(str(v).replace("%", "").replace(",", "").strip())
+            except Exception:
+                return None
+
+        exp_str = expected_date.strftime("%Y-%m-%d")
+        out = {"date": expected_date.strftime("%m/%d/%Y"), "source": "市場收盤"}
+        for key, sym in MARKET_SYMBOLS.items():
+            q = by_sym.get(sym)
+            if not q:
+                print(f"[BondDaily] 市場收盤缺 {sym},改用財政部")
+                return None
+            last, prev = num(q.get("last")), num(q.get("previous_day_closing"))
+            qdate = str(q.get("last_time") or "")[:10]
+            if last is None or not (0 < last < 20):
+                print(f"[BondDaily] 市場收盤 {sym} 數值異常 {q.get('last')},改用財政部")
+                return None
+            if qdate != exp_str:
+                print(f"[BondDaily] 市場收盤 {sym} 報價日 {qdate} ≠ 應有交易日 {exp_str},改用財政部")
+                return None
+            chg = (last - prev) if prev is not None else num(q.get("change"))
+            if chg is None or abs(chg) > 1:
+                print(f"[BondDaily] 市場收盤 {sym} 漲跌異常 {chg},改用財政部")
+                return None
+            out[key] = {"price": round(last, 3), "change": round(chg, 3), "pct": 0.0, "date": out["date"]}
+        return out
+    except Exception as e:
+        print(f"[BondDaily] 市場收盤報價抓取失敗,改用財政部: {e}")
+        return None
+
+
 def get_treasury_curve():
     """
     美國財政部官方每日公債殖利率曲線(Par Yield Curve)。
@@ -548,11 +603,15 @@ def get_bond_market_data():
     # 整份用 12/3 的舊數字。現在:休市只看假日表;曲線過時就等一下重抓,還是舊的就丟掉改走備援。
     # 不等待(2026/12/7 阿堡:等財政部會讓手動 /bonddaily 卡好幾分鐘);過時就直接走備援
     expected = _expected_us_session(datetime.now(pytz.timezone("Asia/Taipei")))
-    curve = get_treasury_curve()
-    cd = _parse_curve_date(curve)
-    if cd is None or cd < expected:
-        print(f"[BondDaily] 財政部曲線日期 {cd} 早於應有交易日 {expected},改走 yfinance + FRED 備援")
-        curve = None
+    curve = get_market_curve(expected)        # 主:市場收盤(2026/12/11 起)
+    if curve:
+        print(f"[BondDaily] 殖利率曲線採市場收盤 {curve['date']}")
+    else:
+        curve = get_treasury_curve()          # 備援 1:財政部官方曲線(美東 15:30 報價)
+        cd = _parse_curve_date(curve)
+        if cd is None or cd < expected:
+            print(f"[BondDaily] 財政部曲線日期 {cd} 早於應有交易日 {expected},改走 yfinance + FRED 備援")
+            curve = None                      # 備援 2:yfinance + FRED
     anchor = None
     if curve and curve.get("date"):
         try:
@@ -582,7 +641,7 @@ def get_bond_market_data():
         for key in TREASURY_COLS:
             if curve.get(key):
                 results[key] = curve[key]          # 覆蓋 yfinance 的同名天期
-        results["CURVE_SOURCE"] = {"name": "美國財政部", "date": curve["date"]}
+        results["CURVE_SOURCE"] = {"name": curve.get("source") or "美國財政部", "date": curve["date"]}
     else:
         # 備援:維持原本混用來源(2Y/20Y 走 FRED),並標示資料來源不一致
         print("[BondDaily] 財政部曲線不可用,改用 yfinance + FRED 備援")
@@ -730,7 +789,10 @@ def build_bond_snapshot(data):
             sp = (d30["price"] - d20["price"]) * 100
             shape = "正斜率" if sp > 0 else "倒掛(20Y高於30Y)"
             lines.append(f"20年/30年利差:{sp:+.0f}bp({shape})")
-        lines.append(f"(全部天期同為{src['name']} {src['date']} 收盤)")
+        if src["name"] == "市場收盤":
+            lines.append(f"(全部天期同為 {src['date']} 美東市場收盤報價)")
+        else:
+            lines.append(f"(全部天期同為{src['name']} {src['date']} 收盤)")
     else:
         # 備援模式:2Y/20Y 走 FRED(較慢一日),僅在日期相同時才計算利差
         f10, f30 = data.get("FRED10Y"), data.get("FRED30Y")
