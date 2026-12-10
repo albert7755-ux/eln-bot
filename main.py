@@ -1987,6 +1987,44 @@ def handle_text_message(event):
                 _bot_api.reply_message(event.reply_token, TextSendMessage(
                     text="群島留言通知：\n/island settarget → 新留言通知到這裡\n/island settarget off → 取消"))
             return
+        # ── 昨日海外債熱銷 TOP3（2026/12/10）──
+        #   /熱銷 settarget（在大群打）→ 設定推播群組；/熱銷 settarget off → 取消
+        #   /熱銷（私訊打）→ 接下來 10 分鐘內傳的截圖 → 讀圖畫成 TOP3 → 自動推到大群
+        _hot_here = (event.source.group_id if event.source.type == "group"
+                     else event.source.room_id if event.source.type == "room"
+                     else getattr(event.source, "user_id", ""))
+        if text_raw.startswith("/熱銷"):
+            _albert = os.getenv("LINE_USER_ID", "")
+            if not _albert or getattr(event.source, "user_id", None) != _albert:
+                return
+            _parts = text_raw.split()
+            _targets = load_targets() or {}
+            if len(_parts) > 1 and _parts[1].lower() == "settarget":
+                if len(_parts) > 2 and _parts[2].lower() == "off":
+                    _targets.pop("hot", None)
+                    save_targets(_targets)
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text="🔕 已取消熱銷 TOP3 的群組推播。"))
+                elif not is_group:
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(
+                        text="請到要推播的大群裡打 /熱銷 settarget。"))
+                else:
+                    _targets["hot"] = _hot_here
+                    _targets["hot_bot"] = "eln" if (eln_group_bot_api is not None and _bot_api is eln_group_bot_api) else "main"
+                    save_targets(_targets)
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(
+                        text="✅ 已設定：熱銷 TOP3 會推到這個群組。\n在這個群裡龍蝦不會回應其他訊息與圖片。\n取消請打 /熱銷 settarget off"))
+                return
+            if is_group:
+                return
+            HOT_PENDING[_hot_here] = datetime.now(TZ_TAIPEI_PYTZ) + timedelta(minutes=10)
+            _msg = "📸 請在 10 分鐘內傳熱銷截圖（由上往下就是第 1、2、3 名）。\n收到後會自動畫成 TOP3 圖並推到大群。"
+            if not _targets.get("hot"):
+                _msg += "\n\n⚠️ 還沒設定大群：請先到大群打 /熱銷 settarget。這次只會傳給你看。"
+            _bot_api.reply_message(event.reply_token, TextSendMessage(text=_msg))
+            return
+        # 熱銷大群：除了上面的 /熱銷 指令，龍蝦一律不回應（500 人大群，避免被一般訊息或指令觸發）
+        if is_group and _hot_here and _hot_here == (load_targets() or {}).get("hot"):
+            return
         # ── 固收科動態表：/leave settarget（Albert 設定週日推播群組）；/leave、下週動態 → 回下週動態 ──
         if _team_leave_week_text is not None and (tl.startswith("/leave") or text_raw in ("下週動態", "下周動態")):
             _albert = os.getenv("LINE_USER_ID", "")
@@ -4855,6 +4893,49 @@ def handle_file_message(event):
         except Exception:
             pass
 
+HOT_PENDING = {}   # {albert_user_id: 截止時間} — /熱銷 之後等截圖
+
+
+def _hot_top3_job(image_data: bytes, albert_uid: str):
+    """熱銷截圖 → 讀圖 → 報價檔校正 → 畫圖 → 推大群(並傳一份給阿堡)。有問題就不推大群。"""
+    import tempfile
+    try:
+        import hot_bonds
+        from radar_image import publish_image
+        from linebot.models import ImageSendMessage
+        out = os.path.join(tempfile.mkdtemp(), "hot_top3.jpg")
+        bonds, probs = hot_bonds.build(image_data, str(BOND_PRICE_FILE), out)
+        if probs:
+            line_bot_api.push_message(albert_uid, TextSendMessage(
+                text="⚠️ 熱銷 TOP3 沒有推到大群，因為截圖有地方讀不清楚：\n・" + "\n・".join(probs[:6])
+                     + "\n\n請重新截一張清楚一點的，再打一次 /熱銷。"))
+            write_job_log("熱銷TOP3", "skipped", "；".join(probs)[:500])
+            return
+        url, preview = publish_image(out)
+        img_msg = ImageSendMessage(original_content_url=url, preview_image_url=preview)
+        t = load_targets() or {}
+        gid = t.get("hot")
+        unmatched = [b["name"] for b in bonds if not b.get("matched")]
+        note = ("\n（以下債券在報價檔找不到，數字是直接從截圖讀的，請再看一下：" + "、".join(unmatched) + "）"
+                if unmatched else "\n（數字已用最新報價檔核對）")
+        if gid:
+            api = eln_group_bot_api if (t.get("hot_bot") == "eln" and eln_group_bot_api is not None) else line_bot_api
+            api.push_message(gid, img_msg)
+            line_bot_api.push_message(albert_uid, [TextSendMessage(text="✅ 熱銷 TOP3 已推到大群" + note), img_msg])
+            write_job_log("熱銷TOP3", "success", "、".join(b["name"] for b in bonds))
+        else:
+            line_bot_api.push_message(albert_uid, [TextSendMessage(
+                text="🖼️ 熱銷 TOP3（還沒設定大群，只傳給你）。到大群打 /熱銷 settarget 就能自動推。" + note), img_msg])
+            write_job_log("熱銷TOP3", "preview_only", "未設定大群")
+    except Exception as e:
+        print("[HotTop3]", e, _traceback.format_exc())
+        write_job_log("熱銷TOP3", "error", str(e))
+        try:
+            line_bot_api.push_message(albert_uid, TextSendMessage(text=f"❌ 熱銷 TOP3 失敗：{str(e)[:200]}"))
+        except Exception:
+            pass
+
+
 @handler.add(MessageEvent, message=ImageMessage)
 def handle_image_message(event):
     _bot_api = getattr(_current_bot_api, "api", None) or line_bot_api
@@ -4863,11 +4944,21 @@ def handle_image_message(event):
         print("[IMAGE]", ck)
         if event.source.type in ("group", "room") and (is_bond_group_chat(ck) or is_bond_query_group(ck)):
             return  # 海外債群組不處理圖片
+        if event.source.type in ("group", "room") and ck.split(":", 1)[1] == (load_targets() or {}).get("hot"):
+            return  # 熱銷大群不處理圖片
         message_id = event.message.id
         content = _bot_api.get_message_content(message_id)
         image_data = b""
         for chunk in content.iter_content():
             image_data += chunk
+        # 熱銷 TOP3：阿堡私訊打過 /熱銷 → 這張就是熱銷截圖
+        _uid = getattr(event.source, "user_id", "")
+        _exp = HOT_PENDING.get(_uid)
+        if event.source.type == "user" and _exp and datetime.now(TZ_TAIPEI_PYTZ) <= _exp:
+            HOT_PENDING.pop(_uid, None)
+            _bot_api.reply_message(event.reply_token, TextSendMessage(text="📥 收到熱銷截圖，讀圖畫圖中（約 30 秒）..."))
+            threading.Thread(target=_hot_top3_job, args=(image_data, _uid), daemon=True).start()
+            return
         invest_mode, _ = db_invest_get(ck)
         if invest_mode == "await_image":
             db_invest_set(ck, "await_reason", image=image_data)

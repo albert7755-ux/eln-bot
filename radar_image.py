@@ -232,6 +232,22 @@ send.onclick=async()=>{{
         return FileResponse(str(path), media_type="image/jpeg")
 
 
+def publish_image(img_path) -> tuple:
+    """把本機一張圖放進 /radar-img/ 供 LINE 抓;回傳 (原圖網址, 預覽網址)。熱銷 TOP3 等功能共用。"""
+    from PIL import Image
+    img = Image.open(img_path).convert("RGB")
+    name = uuid.uuid4().hex
+    big = img.copy()
+    big.thumbnail((2048, 2048))
+    big.save(IMG_DIR / f"{name}.jpg", "JPEG", quality=92)
+    small = img.copy()
+    small.thumbnail((480, 480))
+    small.save(IMG_DIR / f"{name}_p.jpg", "JPEG", quality=80)
+    _cleanup_old()
+    base = _base_url()
+    return f"{base}/radar-img/{name}.jpg", f"{base}/radar-img/{name}_p.jpg"
+
+
 def _cleanup_old():
     cutoff = time.time() - KEEP_DAYS * 86400
     for p in IMG_DIR.glob("*.jpg"):
