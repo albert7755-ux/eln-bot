@@ -1987,43 +1987,66 @@ def handle_text_message(event):
                 _bot_api.reply_message(event.reply_token, TextSendMessage(
                     text="群島留言通知：\n/island settarget → 新留言通知到這裡\n/island settarget off → 取消"))
             return
-        # ── 昨日海外債熱銷 TOP3（2026/12/10）──
-        #   /熱銷 settarget（在大群打）→ 設定推播群組；/熱銷 settarget off → 取消
-        #   /熱銷（私訊打）→ 接下來 10 分鐘內傳的截圖 → 讀圖畫成 TOP3 → 自動推到大群
+        # ── 昨日海外債熱銷 TOP3（2026/12/10；12/11 改多群＋先核實再發）──
+        #   /熱銷 settarget（在大群打）→ 把這個群加入推播名單（可多個群）
+        #   /熱銷 settarget off（在群打）→ 這個群移出名單；私訊打 → 全部取消
+        #   /熱銷（私訊打）→ 10 分鐘內傳截圖 → 畫好先私訊給阿堡核實
+        #   阿堡私訊回「確認發送」→ 才推到所有大群；回「取消」→ 作廢
         _hot_here = (event.source.group_id if event.source.type == "group"
                      else event.source.room_id if event.source.type == "room"
                      else getattr(event.source, "user_id", ""))
+        _albert_id = os.getenv("LINE_USER_ID", "")
+        _is_albert = bool(_albert_id) and getattr(event.source, "user_id", None) == _albert_id
+        if _is_albert and not is_group and text_raw in ("確認發送", "/熱銷 發送", "/熱銷 確認") and HOT_DRAFT.get(_albert_id):
+            _bot_api.reply_message(event.reply_token, TextSendMessage(text="📤 發送中..."))
+            threading.Thread(target=_hot_send_draft, args=(_albert_id,), daemon=True).start()
+            return
+        if _is_albert and not is_group and text_raw in ("取消", "/熱銷 取消") and HOT_DRAFT.get(_albert_id):
+            HOT_DRAFT.pop(_albert_id, None)
+            _bot_api.reply_message(event.reply_token, TextSendMessage(text="🗑️ 已作廢這張熱銷圖，大群不會收到。"))
+            return
         if text_raw.startswith("/熱銷"):
-            _albert = os.getenv("LINE_USER_ID", "")
-            if not _albert or getattr(event.source, "user_id", None) != _albert:
+            if not _is_albert:
                 return
             _parts = text_raw.split()
             _targets = load_targets() or {}
+            _groups = _hot_groups(_targets)
             if len(_parts) > 1 and _parts[1].lower() == "settarget":
                 if len(_parts) > 2 and _parts[2].lower() == "off":
-                    _targets.pop("hot", None)
+                    if is_group:
+                        _groups = [g for g in _groups if g["gid"] != _hot_here]
+                        _msg = f"🔕 這個群已移出熱銷推播（剩 {len(_groups)} 個群）。"
+                    else:
+                        _groups = []
+                        _msg = "🔕 已取消所有群組的熱銷推播。"
+                    _targets["hot"] = _groups
+                    _targets.pop("hot_bot", None)
                     save_targets(_targets)
-                    _bot_api.reply_message(event.reply_token, TextSendMessage(text="🔕 已取消熱銷 TOP3 的群組推播。"))
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text=_msg))
                 elif not is_group:
                     _bot_api.reply_message(event.reply_token, TextSendMessage(
                         text="請到要推播的大群裡打 /熱銷 settarget。"))
                 else:
-                    _targets["hot"] = _hot_here
-                    _targets["hot_bot"] = "eln" if (eln_group_bot_api is not None and _bot_api is eln_group_bot_api) else "main"
+                    _bot = "eln" if (eln_group_bot_api is not None and _bot_api is eln_group_bot_api) else "main"
+                    _groups = [g for g in _groups if g["gid"] != _hot_here] + [{"gid": _hot_here, "bot": _bot}]
+                    _targets["hot"] = _groups
+                    _targets.pop("hot_bot", None)
                     save_targets(_targets)
                     _bot_api.reply_message(event.reply_token, TextSendMessage(
-                        text="✅ 已設定：熱銷 TOP3 會推到這個群組。\n在這個群裡龍蝦不會回應其他訊息與圖片。\n取消請打 /熱銷 settarget off"))
+                        text=f"✅ 已加入熱銷推播（目前共 {len(_groups)} 個群）。\n"
+                             "圖片會先私訊給阿堡核實，確認後才會發到群裡。\n"
+                             "在這個群裡龍蝦不會回應其他訊息與圖片。\n移出請在群裡打 /熱銷 settarget off"))
                 return
             if is_group:
                 return
             HOT_PENDING[_hot_here] = datetime.now(TZ_TAIPEI_PYTZ) + timedelta(minutes=10)
-            _msg = "📸 請在 10 分鐘內傳熱銷截圖（由上往下就是第 1、2、3… 名，最多 5 名）。\n收到後會自動畫成排行圖並推到大群。"
-            if not _targets.get("hot"):
-                _msg += "\n\n⚠️ 還沒設定大群：請先到大群打 /熱銷 settarget。這次只會傳給你看。"
+            _msg = ("📸 請在 10 分鐘內傳熱銷截圖（由上往下就是第 1、2、3… 名，最多 5 名）。\n"
+                    "畫好會先私訊給你核實，你回「確認發送」才會發到大群。")
+            _msg += f"\n\n目前推播群組：{len(_groups)} 個" if _groups else "\n\n⚠️ 還沒設定大群：請先到大群打 /熱銷 settarget。"
             _bot_api.reply_message(event.reply_token, TextSendMessage(text=_msg))
             return
         # 熱銷大群：除了上面的 /熱銷 指令，龍蝦一律不回應（500 人大群，避免被一般訊息或指令觸發）
-        if is_group and _hot_here and _hot_here == (load_targets() or {}).get("hot"):
+        if is_group and _hot_here and _hot_here in {g["gid"] for g in _hot_groups()}:
             return
         # ── 固收科動態表：/leave settarget（Albert 設定週日推播群組）；/leave、下週動態 → 回下週動態 ──
         if _team_leave_week_text is not None and (tl.startswith("/leave") or text_raw in ("下週動態", "下周動態")):
@@ -4894,10 +4917,22 @@ def handle_file_message(event):
             pass
 
 HOT_PENDING = {}   # {albert_user_id: 截止時間} — /熱銷 之後等截圖
+HOT_DRAFT = {}     # {albert_user_id: {"url","preview","names","expires"}} — 等阿堡核實
+
+
+def _hot_groups(targets=None):
+    """熱銷推播群組清單 [{"gid","bot"}]；相容舊格式（單一群組字串）"""
+    t = targets if targets is not None else (load_targets() or {})
+    h = t.get("hot")
+    if isinstance(h, str) and h:
+        return [{"gid": h, "bot": t.get("hot_bot", "main")}]
+    if isinstance(h, list):
+        return [g for g in h if isinstance(g, dict) and g.get("gid")]
+    return []
 
 
 def _hot_top3_job(image_data: bytes, albert_uid: str):
-    """熱銷截圖 → 讀圖 → 報價檔校正 → 畫圖 → 推大群(並傳一份給阿堡)。有問題就不推大群。"""
+    """熱銷截圖 → 讀圖 → 報價檔校正 → 畫圖 → 先私訊阿堡核實（不直接推大群）"""
     import tempfile
     try:
         import hot_bonds
@@ -4907,26 +4942,28 @@ def _hot_top3_job(image_data: bytes, albert_uid: str):
         bonds, probs = hot_bonds.build(image_data, str(BOND_PRICE_FILE), out)
         if probs:
             line_bot_api.push_message(albert_uid, TextSendMessage(
-                text="⚠️ 熱銷 TOP3 沒有推到大群，因為截圖有地方讀不清楚：\n・" + "\n・".join(probs[:6])
+                text="⚠️ 熱銷圖沒有做出來，因為截圖有地方讀不清楚：\n・" + "\n・".join(probs[:6])
                      + "\n\n請重新截一張清楚一點的，再打一次 /熱銷。"))
             write_job_log("熱銷TOP3", "skipped", "；".join(probs)[:500])
             return
         url, preview = publish_image(out)
         img_msg = ImageSendMessage(original_content_url=url, preview_image_url=preview)
-        t = load_targets() or {}
-        gid = t.get("hot")
+        groups = _hot_groups()
         unmatched = [b["name"] for b in bonds if not b.get("matched")]
-        note = ("\n（以下債券不在最新報價檔，圖上寫「條件請洽總行」：" + "、".join(unmatched) + "）"
+        note = ("\n⚠️ 以下債券不在最新報價檔，圖上寫「條件請洽總行」：" + "、".join(unmatched)
                 if unmatched else "\n（條件皆取自最新報價檔）")
-        if gid:
-            api = eln_group_bot_api if (t.get("hot_bot") == "eln" and eln_group_bot_api is not None) else line_bot_api
-            api.push_message(gid, img_msg)
-            line_bot_api.push_message(albert_uid, [TextSendMessage(text="✅ 熱銷 TOP3 已推到大群" + note), img_msg])
-            write_job_log("熱銷TOP3", "success", "、".join(b["name"] for b in bonds))
+        HOT_DRAFT[albert_uid] = {"url": url, "preview": preview,
+                                 "names": [b["name"] for b in bonds],
+                                 "expires": datetime.now(TZ_TAIPEI_PYTZ) + timedelta(hours=3)}
+        if groups:
+            tail = (f"\n\n👉 請核對排名與條件。\n沒問題回「確認發送」→ 發到 {len(groups)} 個大群\n"
+                    "有錯回「取消」→ 作廢（3 小時內有效）")
         else:
-            line_bot_api.push_message(albert_uid, [TextSendMessage(
-                text="🖼️ 熱銷 TOP3（還沒設定大群，只傳給你）。到大群打 /熱銷 settarget 就能自動推。" + note), img_msg])
-            write_job_log("熱銷TOP3", "preview_only", "未設定大群")
+            tail = "\n\n⚠️ 還沒設定大群，請先到大群打 /熱銷 settarget，再回「確認發送」。"
+        line_bot_api.push_message(albert_uid, [img_msg, TextSendMessage(
+            text="🔍 熱銷圖預覽（大群還沒收到）\n" + "\n".join(
+                f"{i}. {n}" for i, n in enumerate(HOT_DRAFT[albert_uid]["names"], 1)) + note + tail)])
+        write_job_log("熱銷TOP3", "preview", "、".join(HOT_DRAFT[albert_uid]["names"]))
     except Exception as e:
         print("[HotTop3]", e, _traceback.format_exc())
         write_job_log("熱銷TOP3", "error", str(e))
@@ -4934,6 +4971,36 @@ def _hot_top3_job(image_data: bytes, albert_uid: str):
             line_bot_api.push_message(albert_uid, TextSendMessage(text=f"❌ 熱銷 TOP3 失敗：{str(e)[:200]}"))
         except Exception:
             pass
+
+
+def _hot_send_draft(albert_uid: str):
+    """阿堡回「確認發送」→ 把預覽那張圖推到所有熱銷大群"""
+    from linebot.models import ImageSendMessage
+    d = HOT_DRAFT.get(albert_uid)
+    if not d or datetime.now(TZ_TAIPEI_PYTZ) > d["expires"]:
+        HOT_DRAFT.pop(albert_uid, None)
+        line_bot_api.push_message(albert_uid, TextSendMessage(text="⌛ 這張預覽已過期，請重新打 /熱銷 再傳一次截圖。"))
+        return
+    groups = _hot_groups()
+    if not groups:
+        line_bot_api.push_message(albert_uid, TextSendMessage(
+            text="⚠️ 還沒設定大群：請先到大群打 /熱銷 settarget，再回「確認發送」。"))
+        return
+    HOT_DRAFT.pop(albert_uid, None)   # 先移除，避免重複發送
+    img_msg = ImageSendMessage(original_content_url=d["url"], preview_image_url=d["preview"])
+    ok, fail = 0, []
+    for g in groups:
+        api = eln_group_bot_api if (g.get("bot") == "eln" and eln_group_bot_api is not None) else line_bot_api
+        try:
+            api.push_message(g["gid"], img_msg)
+            ok += 1
+        except Exception as e:
+            fail.append(str(e)[:80])
+    msg = f"✅ 已發到 {ok} 個大群。"
+    if fail:
+        msg += f"\n❌ {len(fail)} 個群失敗：" + "；".join(fail)
+    line_bot_api.push_message(albert_uid, TextSendMessage(text=msg))
+    write_job_log("熱銷TOP3", "success" if not fail else "partial", f"{ok}群｜" + "、".join(d["names"]))
 
 
 @handler.add(MessageEvent, message=ImageMessage)
@@ -4944,7 +5011,7 @@ def handle_image_message(event):
         print("[IMAGE]", ck)
         if event.source.type in ("group", "room") and (is_bond_group_chat(ck) or is_bond_query_group(ck)):
             return  # 海外債群組不處理圖片
-        if event.source.type in ("group", "room") and ck.split(":", 1)[1] == (load_targets() or {}).get("hot"):
+        if event.source.type in ("group", "room") and ck.split(":", 1)[1] in {g["gid"] for g in _hot_groups()}:
             return  # 熱銷大群不處理圖片
         message_id = event.message.id
         content = _bot_api.get_message_content(message_id)
