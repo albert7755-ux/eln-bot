@@ -1999,6 +1999,7 @@ def handle_text_message(event):
         _is_albert = bool(_albert_id) and getattr(event.source, "user_id", None) == _albert_id
         if _is_albert and not is_group and text_raw in ("確認發送", "/熱銷 發送", "/熱銷 確認") and HOT_DRAFT.get(_albert_id):
             _bot_api.reply_message(event.reply_token, TextSendMessage(text="📤 發送中..."))
+            import threading   # 這個函式後面有 local import threading，這裡要先 import，否則 UnboundLocalError
             threading.Thread(target=_hot_send_draft, args=(_albert_id,), daemon=True).start()
             return
         if _is_albert and not is_group and text_raw in ("取消", "/熱銷 取消") and HOT_DRAFT.get(_albert_id):
