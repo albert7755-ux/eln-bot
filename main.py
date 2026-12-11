@@ -156,7 +156,7 @@ BOND_GROUP_HELP = (
     "/sector → 各產業 YTM/當期/較美債利差/近30天變化\n"
     "/sector list → 各產業有哪些發行機構；/sector 核心消費 → 該產業機構\n"
     "/sector fix 沃爾瑪 核心消費 → 修正分類\n"
-    "/weekly → 本週回顧（每週五17:30自動推）；/weekly all 列出全部異動\n"
+    "/weekly → 本週回顧（每週五17:30自動推）；/weekly all 列出全部異動；/weekly 圖 → 圖片版\n"
     "/bondalert 蘋果 2043 ytm>5.2 → 單檔到價通知\n"
     "/bondalert list　/bondalert del 3\n"
     "\n🏦 發行機構\n"
@@ -4131,6 +4131,17 @@ def handle_text_message(event):
                 _bot_api.reply_message(event.reply_token, TextSendMessage(text="📭 還沒有海外債報價檔。"))
                 return
             _all = len(raw_cmd.split()) > 1 and raw_cmd.split()[1].lower() in ("all", "全部")
+            if len(raw_cmd.split()) > 1 and raw_cmd.split()[1] in ("圖", "img", "image", "圖片"):
+                _bot_api.reply_message(event.reply_token, TextSendMessage(text="🖼️ 本週回顧圖製作中（約 10 秒）..."))
+                def _run_weekly_img(chat_id, bot_api_ref):
+                    try:
+                        bot_api_ref.push_message(chat_id, build_weekly_image_msg(datetime.now(TZ_TAIPEI).date()))
+                    except Exception as e:
+                        print(f"[WeeklyImg ERROR] {e}", _traceback.format_exc()[:500])
+                        bot_api_ref.push_message(chat_id, TextSendMessage(text=f"❌ 週回顧圖失敗：{str(e)[:200]}"))
+                import threading
+                threading.Thread(target=_run_weekly_img, args=(ck.split(":", 1)[1], _bot_api), daemon=True).start()
+                return
             _bot_api.reply_message(event.reply_token, TextSendMessage(
                 text="📆 整理本週回顧中..." + ("（列出全部異動）" if _all else "")))
             def _run_weekly(chat_id, bot_api_ref, show_all=_all):
@@ -5988,6 +5999,96 @@ def build_weekly_review_text(today, max_per_side=15):
         print(f"[Weekly] sector fail: {e}")
     return weekly_review(str(BOND_PRICE_FILE), today, movers_txt=movers_txt,
                          new_names=new_names, gone_names=gone_names, sector_rows=sector_rows)
+
+
+def build_weekly_image_msg(today):
+    """本週回顧圖（漲跌前5檔＋新上架前8檔都帶產品條件、下週截止/到期、產業利差）→ ImageSendMessage"""
+    import tempfile
+    from linebot.models import ImageSendMessage
+    from weekly_image import render_weekly, parse_movers
+    from radar_image import publish_image
+    from bond_coupon_alert import read_bonds, build_alerts, maturing_soon, first_num, _ytm_disp
+    from bond_screener import next_week_range
+
+    # 報價檔：用名稱對應條件
+    by_name = {}
+    for r in read_bonds(str(BOND_PRICE_FILE)):
+        by_name.setdefault(str(r.get("name") or "").strip(), r)
+
+    def _cond(name):
+        p = by_name.get(str(name).strip())
+        if not p:
+            return {}
+        c = {}
+        cp = first_num(p.get("coupon"))
+        if cp is not None:
+            c["coupon"] = f"{cp:g}"
+        if p.get("freq"):
+            c["freq"] = p["freq"]
+        if isinstance(p.get("maturity"), date):
+            c["maturity"] = p["maturity"].strftime("%Y/%m/%d")
+        if p.get("ratings"):
+            c["rating"] = p["ratings"]
+        if p.get("min_amt") not in (None, ""):
+            try:
+                c["min_amt"] = f"{p.get('ccy') or ''} {float(p['min_amt']):,.0f}".strip()
+            except Exception:
+                c["min_amt"] = str(p["min_amt"])
+        y = _ytm_disp(p.get("ytm"))
+        if y:
+            c["ytm"] = y
+        if p.get("ccy"):
+            c["ccy"] = str(p["ccy"]).strip()
+        return c
+
+    up, down = [], []
+    try:
+        mv, _, _ = price_movers(days_back=7, threshold_pct=2.0)
+        up, down = parse_movers(mv or "")
+    except Exception as e:
+        print(f"[WeeklyImg] movers fail: {e}")
+    up = sorted(up, key=lambda m: -m["pct"])[:5]
+    down = sorted(down, key=lambda m: m["pct"])[:5]
+    for m in up + down:
+        c = _cond(m["name"]); c.pop("ytm", None); c.pop("ccy", None)
+        m.update(c)
+
+    new_names = []
+    try:
+        with engine.begin() as conn:
+            row = conn.execute(sql_text("""
+                WITH latest AS (SELECT MAX(snap_date) d FROM bond_price_history),
+                     old AS (SELECT MAX(snap_date) d FROM bond_price_history
+                             WHERE snap_date <= (SELECT d FROM latest) - INTERVAL '7 day')
+                SELECT string_agg(bond_name, '|') FROM bond_price_history WHERE snap_date=(SELECT d FROM latest)
+                  AND isin NOT IN (SELECT isin FROM bond_price_history WHERE snap_date=(SELECT d FROM old))
+            """)).fetchone()
+        new_names = [x for x in ((row[0] if row else "") or "").split("|") if x]
+    except Exception as e:
+        print(f"[WeeklyImg] new fail: {e}")
+    new = [dict(name=n, **_cond(n)) for n in new_names[:8]]
+
+    wd = "一二三四五六日"
+    nmon, nfri = next_week_range(today)
+    alerts = build_alerts(str(BOND_PRICE_FILE), today, 14)
+    cutoff_n = len([a for a in alerts if a["status"].startswith("✅") and nmon <= a["last_trade"] <= nfri
+                    and a["offer"] not in (None, "", 0, "#VALUE!", "#N/A")])
+    mats = [dict(date=f"{b['maturity']:%m/%d}({wd[b['maturity'].weekday()]})", name=b["name"], ccy=b["ccy"],
+                 coupon=f"{first_num(b['coupon']):g}")
+            for b in maturing_soon(str(BOND_PRICE_FILE), today, 14) if nmon <= b["maturity"] <= nfri]
+    sectors = []
+    try:
+        sectors = build_sector_rows(today, do_classify=False)
+    except Exception as e:
+        print(f"[WeeklyImg] sector fail: {e}")
+
+    mon = today - timedelta(days=today.weekday())
+    data = dict(range=f"{mon:%Y/%m/%d}–{today:%m/%d}", up=up, down=down, new=new, new_total=len(new_names),
+                next_range=f"{nmon:%m/%d}–{nfri:%m/%d}", cutoff_n=cutoff_n, mats=mats, sectors=sectors)
+    out = os.path.join(tempfile.mkdtemp(), "weekly.jpg")
+    render_weekly(data, out)
+    url, preview = publish_image(out)
+    return ImageSendMessage(original_content_url=url, preview_image_url=preview)
 
 
 def job_weekly_review():
