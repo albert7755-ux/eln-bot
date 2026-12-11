@@ -71,10 +71,18 @@ def _section(d, y, title, sub=""):
     return y + 66
 
 
+def _is_zero(v):
+    try:
+        return float(v) == 0
+    except Exception:
+        return False
+
+
 def _cond_line(b):
     parts = []
     if b.get("coupon") not in (None, ""):
-        parts.append(f"票面 {b['coupon']}%" + (f" {b['freq']}" if b.get("freq") else ""))
+        cp = "零息" if _is_zero(b["coupon"]) else f"票面 {b['coupon']}%"
+        parts.append(cp + (f" {b['freq']}" if b.get("freq") and not _is_zero(b["coupon"]) else ""))
     if b.get("maturity"):
         parts.append(f"到期 {b['maturity']}")
     if b.get("rating"):
@@ -172,11 +180,16 @@ def render_weekly(data, out_path):
         y = _section(d, y, f"本週新上架 {tot} 檔", f"列前 {len(new)} 檔" if tot > len(new) else "")
         rows = []
         for b in new:
-            cp = f"{b['coupon']}%" if b.get("coupon") not in (None, "") else "—"
+            cp = ("零息" if _is_zero(b["coupon"]) else f"{b['coupon']}%") if b.get("coupon") not in (None, "") else "—"
             rows.append([b["name"], _v(b.get("ccy")), cp, _v(b.get("maturity")),
                          _v(b.get("ytm"), "%" if b.get("ytm") not in (None, "") and "%" not in str(b.get("ytm")) else ""),
                          _v(b.get("rating"))])
-        y = _table(d, y, ["債券", "幣別", "票面", "到期日", "YTM", "評等 S&P/穆迪/惠譽"],
+        last_h = "評等 S&P/穆迪/惠譽"
+        if not any(b.get("rating") for b in new):      # 沒有評等資料 → 改顯示最低申購
+            last_h = "最低申購"
+            for r, b in zip(rows, new):
+                r[-1] = _v(b.get("min_amt"))
+        y = _table(d, y, ["債券", "幣別", "票面", "到期日", "YTM", last_h],
                    rows, [236, 76, 124, 160, 104, 244], ["l", "l", "r", "r", "r", "r"], size=24)
         y += 24
 
