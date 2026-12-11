@@ -142,7 +142,7 @@ def add_tags(bonds: list) -> list:
             f"到期{b.get('maturity','')}|剩餘{b.get('years','')}年|備註:{(b.get('remark') or '')[:400]}"
             for i, b in enumerate(todo, 1))
         prompt = (
-            "以下是幾檔海外債的條件。請替每一檔寫一句 20 個中文字以內的『結構說明』,給理財同仁一眼看懂。\n"
+            "以下是幾檔海外債的條件。請替每一檔寫一句 18 個中文字以內的『結構說明』(最多兩段,用・或，分隔),給理財同仁一眼看懂。\n"
             "例:「前10年固定 4.804%，2035/10 起轉浮動」「固定利率・約 6 年到期」"
             "「票息 5.0%，發行機構每季可提前買回」「美國公債・約 30 年到期」。\n"
             "只根據提供的資料寫,不可加任何推薦或評價;備註只有 W-8BEN、Make Whole Call、"
@@ -154,7 +154,7 @@ def add_tags(bonds: list) -> list:
         raw = "".join(x.text for x in resp.content if hasattr(x, "text"))
         tags = json.loads(re.search(r"\[.*\]", raw, re.S).group())
         for b, t in zip(todo, tags):
-            b["tag"] = str(t).strip()[:30]
+            b["tag"] = str(t).strip()   # 太長由畫圖時依段落自動縮短
     except Exception as e:
         print(f"[HotBonds] 結構說明產生失敗,改用規則: {e}")
     for b in todo:

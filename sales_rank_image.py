@@ -8,6 +8,7 @@ sales_rank_image.py — 昨日海外債熱銷前三名排行圖(給 LINE 大群)
 只秀前三名的債券本身,不放理專姓名、分行、銷售金額(2026/12/9 阿堡指定)。
 """
 from pathlib import Path
+import re
 from PIL import Image, ImageDraw, ImageFont
 
 _FONT_DIR = Path(__file__).parent / "fonts"
@@ -41,6 +42,25 @@ def _fit(d, s, size, max_w, bold=False):
     while size > 22 and d.textlength(str(s), font=_font(size)) + (2 if bold else 0) > max_w:
         size -= 2
     return size
+
+
+def _shorten(d, s, size, max_w):
+    """說明太長(最小字級也放不下)→ 從後面整段拿掉(以・，、；為段落),
+    還放不下就截字加「…」。不會出現切一半的字句。"""
+    s = str(s).strip().rstrip("・，,、；;")
+    fits = lambda t: d.textlength(t, font=_font(size)) <= max_w
+    if fits(s):
+        return s
+    parts = [p for p in re.split(r"[・，,、；;]", s) if p.strip()]
+    while len(parts) > 1:
+        parts.pop()
+        t = "・".join(p.strip() for p in parts)
+        if fits(t):
+            return t
+    t = parts[0].strip() if parts else s
+    while t and not fits(t + "…"):
+        t = t[:-1]
+    return t + "…"
 
 
 def render_top3(bonds, date_label, out_path, title=None):
@@ -80,7 +100,8 @@ def render_top3(bonds, date_label, out_path, title=None):
         _ccy = f"　{b['ccy']}" if b.get("ccy") else ""
         _text(d, (nx, y + 104), f"{b.get('isin', '')}　{b.get('code', '')}{_ccy}", 28, fill=MUTED)
         if b.get("tag"):
-            tsize = _fit(d, b["tag"], 28, x1 - nx - 70)
+            tsize = max(_fit(d, b["tag"], 28, x1 - nx - 70), 25)   # 字不要小於 25,放不下就縮短句子
+            b["tag"] = _shorten(d, b["tag"], tsize, x1 - nx - 70)
             tw = d.textlength(b["tag"], font=_font(tsize))
             d.rounded_rectangle([nx, y + 150, nx + tw + 32, y + 196], radius=23, fill=(230, 243, 250))
             _text(d, (nx + 16, y + 173), b["tag"], tsize, fill=ACCENT, anchor="lm")
