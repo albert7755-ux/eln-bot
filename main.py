@@ -4974,33 +4974,47 @@ def _hot_top3_job(image_data: bytes, albert_uid: str):
 
 
 def _hot_send_draft(albert_uid: str):
-    """阿堡回「確認發送」→ 把預覽那張圖推到所有熱銷大群"""
-    from linebot.models import ImageSendMessage
-    d = HOT_DRAFT.get(albert_uid)
-    if not d or datetime.now(TZ_TAIPEI_PYTZ) > d["expires"]:
-        HOT_DRAFT.pop(albert_uid, None)
-        line_bot_api.push_message(albert_uid, TextSendMessage(text="⌛ 這張預覽已過期，請重新打 /熱銷 再傳一次截圖。"))
-        return
-    groups = _hot_groups()
-    if not groups:
-        line_bot_api.push_message(albert_uid, TextSendMessage(
-            text="⚠️ 還沒設定大群：請先到大群打 /熱銷 settarget，再回「確認發送」。"))
-        return
-    HOT_DRAFT.pop(albert_uid, None)   # 先移除，避免重複發送
-    img_msg = ImageSendMessage(original_content_url=d["url"], preview_image_url=d["preview"])
-    ok, fail = 0, []
-    for g in groups:
-        api = eln_group_bot_api if (g.get("bot") == "eln" and eln_group_bot_api is not None) else line_bot_api
+    """阿堡回「確認發送」→ 把預覽那張圖推到所有熱銷大群（每一步都記錄，出錯會私訊阿堡）"""
+    step = "開始"
+    try:
+        from linebot.models import ImageSendMessage
+        write_job_log("熱銷TOP3", "sending", "收到確認發送")
+        d = HOT_DRAFT.get(albert_uid)
+        if not d or datetime.now(TZ_TAIPEI_PYTZ) > d["expires"]:
+            HOT_DRAFT.pop(albert_uid, None)
+            line_bot_api.push_message(albert_uid, TextSendMessage(text="⌛ 這張預覽已過期，請重新打 /熱銷 再傳一次截圖。"))
+            return
+        step = "讀取群組名單"
+        groups = _hot_groups()
+        if not groups:
+            line_bot_api.push_message(albert_uid, TextSendMessage(
+                text="⚠️ 還沒設定大群：請先到大群打 /熱銷 settarget，再回「確認發送」。"))
+            return
+        HOT_DRAFT.pop(albert_uid, None)   # 先移除，避免重複發送
+        img_msg = ImageSendMessage(original_content_url=d["url"], preview_image_url=d["preview"])
+        ok, fail = 0, []
+        for i, g in enumerate(groups, 1):
+            step = f"推第{i}個群"
+            api = eln_group_bot_api if (g.get("bot") == "eln" and eln_group_bot_api is not None) else line_bot_api
+            try:
+                api.push_message(g["gid"], img_msg)
+                ok += 1
+            except BaseException as e:
+                fail.append(f"第{i}群：{str(e)[:120]}")
+        write_job_log("熱銷TOP3", "success" if not fail else "partial",
+                      f"{ok}群｜" + "、".join(d["names"]) + ("｜" + "；".join(fail) if fail else ""))
+        step = "回報阿堡"
+        msg = f"✅ 已發到 {ok} 個大群。"
+        if fail:
+            msg += f"\n❌ {len(fail)} 個群失敗：\n" + "\n".join(fail)
+        line_bot_api.push_message(albert_uid, TextSendMessage(text=msg))
+    except BaseException as e:
+        print("[HotSend]", step, e, _traceback.format_exc())
+        write_job_log("熱銷TOP3", "error", f"{step}：{str(e)[:300]}")
         try:
-            api.push_message(g["gid"], img_msg)
-            ok += 1
-        except Exception as e:
-            fail.append(str(e)[:80])
-    msg = f"✅ 已發到 {ok} 個大群。"
-    if fail:
-        msg += f"\n❌ {len(fail)} 個群失敗：" + "；".join(fail)
-    line_bot_api.push_message(albert_uid, TextSendMessage(text=msg))
-    write_job_log("熱銷TOP3", "success" if not fail else "partial", f"{ok}群｜" + "、".join(d["names"]))
+            line_bot_api.push_message(albert_uid, TextSendMessage(text=f"❌ 熱銷發送失敗（{step}）：{str(e)[:200]}"))
+        except Exception:
+            pass
 
 
 @handler.add(MessageEvent, message=ImageMessage)
