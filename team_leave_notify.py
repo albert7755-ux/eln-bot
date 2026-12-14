@@ -51,12 +51,32 @@ def _fmt_day(d: date) -> str:
     return f"{d.month}/{d.day}（{WD[d.weekday()]}）"
 
 
-def _label(period: str, kind: str, note: str = "") -> str:
+def _hours(a: str, b: str) -> float:
+    try:
+        h1, m1 = map(int, a.split(":")); h2, m2 = map(int, b.split(":"))
+        return max(0.0, (h2 * 60 + m2 - h1 * 60 - m1) / 60)
+    except Exception:
+        return 0.0
+
+
+def _w(period: str, a: str = "", b: str = "") -> float:
+    """天數：全天=1、上午/下午=0.5、其他=時數÷8"""
+    if period == "全天":
+        return 1.0
+    if period in ("上午", "下午"):
+        return 0.5
+    return round(_hours(a, b) / 8, 2) if a and b else 0.0
+
+
+def _label(period: str, kind: str, note: str = "", a: str = "", b: str = "") -> str:
     """例：全天休假、下午新人訓（北投教室新人訓）"""
     if kind in ("國定假日", "其他"):
         base = note or kind
         return base if period == "全天" else f"{period} {base}"
-    t = kind if period == "其他" else f"{period}{kind}"  # 其他時段：直接寫「休假（下午2小時）」
+    if period == "其他":
+        t = f"{a}–{b} {kind}" if a and b else kind  # 例：14:00–16:30 公出；沒填時間就只寫類型
+    else:
+        t = f"{period}{kind}"
     if note and note != kind:
         t += f"（{note}）"
     return t
@@ -86,13 +106,14 @@ def build_change_text(action: str, rows: list[dict]) -> str:
     head = "📅 動態表｜新增登記" if action == "add" else "🗑️ 動態表｜刪除登記"
     groups: dict[tuple, list[date]] = {}
     for r in rows:
-        k = (r.get("person", ""), r.get("period", "全天"), r.get("kind", ""), (r.get("note") or "").strip())
+        k = (r.get("person", ""), r.get("period", "全天"), r.get("kind", ""), (r.get("note") or "").strip(),
+             r.get("start_time") or "", r.get("end_time") or "")
         groups.setdefault(k, []).append(_d(r.get("leave_date")))
     lines = []
-    for (person, period, kind, note), days in groups.items():
+    for (person, period, kind, note, a, b), days in groups.items():
         who = person if person != "全科" else "全科"
         n = len(set(days))
-        lines.append(f"・{who}｜{_label(period, kind, note)}\n　{_ranges(days)}" + (f"　共{n}天" if n > 1 else ""))
+        lines.append(f"・{who}｜{_label(period, kind, note, a, b)}\n　{_ranges(days)}" + (f"　共{n}天" if n > 1 else ""))
     return head + "\n\n" + "\n".join(lines)
 
 
@@ -102,7 +123,8 @@ def build_week_text(today: date | None = None) -> str:
     fri = mon + timedelta(days=4)
     with _engine.connect() as c:
         rows = c.execute(text(
-            "select person, leave_date, period, kind, coalesce(note,'') as note "
+            "select person, leave_date, period, kind, coalesce(note,'') as note, "
+            "coalesce(start_time,'') as st, coalesce(end_time,'') as et "
             "from public.team_leave where leave_date between :a and :b "
             "order by leave_date, case when person='全科' then 0 else 1 end, person"
         ), {"a": mon, "b": fri}).mappings().all()
@@ -125,7 +147,7 @@ def build_week_text(today: date | None = None) -> str:
                 out.append(f"　📌 {r['note'] or r['kind']}")
             else:
                 people.add(r["person"])
-                out.append(f"　・{r['person']} {_label(r['period'], r['kind'], r['note'])}")
+                out.append(f"　・{r['person']} {_label(r['period'], r['kind'], r['note'], r['st'], r['et'])}")
                 if r["period"] == "全天" and r["person"] not in CAP_EXEMPT:
                     full.add(r["person"])
         if len(full) >= WARN_LIMIT:
@@ -138,7 +160,7 @@ def build_week_text(today: date | None = None) -> str:
     for r in rows:
         if r["person"] == "全科":
             continue
-        w = 1.0 if r["period"] == "全天" else 0.5 if r["period"] in ("上午", "下午") else 0.0
+        w = _w(r["period"], r["st"], r["et"])
         tally.setdefault(r["person"], {}).setdefault(r["kind"], 0.0)
         tally[r["person"]][r["kind"]] += w
     if tally:
@@ -147,7 +169,7 @@ def build_week_text(today: date | None = None) -> str:
                 return "數小時"
             if x == 0.5:
                 return "半天"
-            return f"{x:g} 天"
+            return f"{round(x, 1):g} 天"
         out.append("【下週小計】")
         for p_ in sorted(tally, key=lambda k: -sum(tally[k].values())):
             parts = "、".join(f"{k} {_days(v)}" for k, v in sorted(tally[p_].items(), key=lambda kv: -kv[1]))
@@ -164,7 +186,8 @@ def build_today_text(today: date | None = None) -> str | None:
         return None
     with _engine.connect() as c:
         rows = c.execute(text(
-            "select person, period, kind, coalesce(note,'') as note from public.team_leave "
+            "select person, period, kind, coalesce(note,'') as note, coalesce(start_time,'') as st, "
+            "coalesce(end_time,'') as et from public.team_leave "
             "where leave_date = :d order by case when person='全科' then 0 else 1 end, "
             "case period when '全天' then 0 when '上午' then 1 when '下午' then 2 else 3 end, person"
         ), {"d": today}).mappings().all()
@@ -176,7 +199,7 @@ def build_today_text(today: date | None = None) -> str | None:
         if r["person"] == "全科":
             out.append(f"📌 {r['note'] or r['kind']}")
         else:
-            out.append(f"・{r['person']} {_label(r['period'], r['kind'], r['note'])}")
+            out.append(f"・{r['person']} {_label(r['period'], r['kind'], r['note'], r['st'], r['et'])}")
             if r["period"] == "全天" and r["person"] not in CAP_EXEMPT:
                 full.add(r["person"])
     if len(full) >= WARN_LIMIT:
