@@ -1983,9 +1983,45 @@ def handle_text_message(event):
                 _targets.pop("island", None)
                 save_targets(_targets)
                 _bot_api.reply_message(event.reply_token, TextSendMessage(text="🔕 已取消群島留言通知。"))
+            elif len(_parts) > 1 and _parts[1] == "setgroup":
+                # 每週換密碼要發到哪個群（在那個群裡打）
+                if len(_parts) > 2 and _parts[2] == "off":
+                    _targets.pop("island_pw", None)
+                    save_targets(_targets)
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text="🔕 每週密碼不再發到群組，只私訊給你。"))
+                elif event.source.type in ("group", "room"):
+                    _targets["island_pw"] = event.source.group_id if event.source.type == "group" else event.source.room_id
+                    _targets["island_pw_bot"] = "eln" if (eln_group_bot_api is not None and _bot_api is eln_group_bot_api) else "main"
+                    save_targets(_targets)
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(
+                        text="✅ 已設定：每週一 07:30 知識島的新密碼會發到這個群。\n取消請打 /island setgroup off"))
+                else:
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(text="請到要收密碼的群組裡打 /island setgroup"))
+            elif len(_parts) > 1 and _parts[1] == "pw":
+                # 週日預告後可以改：/island pw 1234、/island pw skip、/island pw（看待換的密碼）
+                try:
+                    import island_pw as _ipw
+                    if len(_parts) > 2:
+                        _v = _parts[2]
+                        if _v == "skip":
+                            _ipw.set_pending("skip")
+                            _msg = "👌 這週不換密碼。"
+                        elif _ipw.valid_pw(_v):
+                            _ipw.set_pending(_v)
+                            _msg = f"👌 下次換密碼會用：{_v}（週一 07:30 生效）"
+                        else:
+                            _msg = "密碼請用 4～8 位數字，例如 /island pw 5678"
+                    else:
+                        _p = _ipw.get_pending()
+                        _msg = f"待換密碼：{_p}（週一 07:30 生效）" if _p else "目前沒有待換密碼，週日 20:00 會自動挑一組好記的給你。"
+                except Exception as _e:
+                    _msg = f"⚠️ 讀寫群島設定失敗：{_e}"
+                _bot_api.reply_message(event.reply_token, TextSendMessage(text=_msg))
             else:
                 _bot_api.reply_message(event.reply_token, TextSendMessage(
-                    text="群島留言通知：\n/island settarget → 新留言通知到這裡\n/island settarget off → 取消"))
+                    text="群島指令：\n/island settarget → 新留言通知到這裡\n/island settarget off → 取消留言通知\n"
+                         "/island setgroup → 每週新密碼發到這個群（在群裡打）\n/island pw 1234 → 指定下次的密碼\n"
+                         "/island pw skip → 這週不換\n/island pw → 看待換的密碼"))
             return
         # ── 昨日海外債熱銷 TOP3（2026/12/10；12/11 改多群＋先核實再發）──
         #   /熱銷 settarget（在大群打）→ 把這個群加入推播名單（可多個群）
@@ -6260,6 +6296,59 @@ def job_island_board_watch():
         print(f"[IslandBoardWatch] {e}")
 
 
+def _island_pw_api(targets):
+    return eln_group_bot_api if (targets.get("island_pw_bot") == "eln" and eln_group_bot_api is not None) else line_bot_api
+
+
+def job_island_pw_preview():
+    """週日 20:00：挑好下週的知識島密碼，私訊阿堡預告（他可以改或跳過）。"""
+    me = os.getenv("LINE_USER_ID", "")
+    if not me:
+        return
+    try:
+        import island_pw as _ipw
+        pw = _ipw.get_pending()
+        if not pw:
+            pw = _ipw.pick_easy()
+            _ipw.set_pending(pw)
+        if pw == "skip":
+            line_bot_api.push_message(me, TextSendMessage(text="📅 提醒：這週你設定不換知識島密碼。要換請回 /island pw 1234"))
+            return
+        line_bot_api.push_message(me, TextSendMessage(text=_ipw.preview_text(pw, bool(load_targets().get("island_pw")))))
+    except Exception as e:
+        print(f"[IslandPw] preview {e}")
+        try:
+            line_bot_api.push_message(me, TextSendMessage(text=f"⚠️ 知識島密碼預告失敗：{e}"))
+        except Exception:
+            pass
+
+
+def job_island_pw_rotate():
+    """週一 07:30：換知識島密碼，發到群組並私訊阿堡。"""
+    me = os.getenv("LINE_USER_ID", "")
+    try:
+        import island_pw as _ipw
+        pw = _ipw.rotate()
+        if not pw:
+            if me:
+                line_bot_api.push_message(me, TextSendMessage(text="👌 這週依你的設定沒有換知識島密碼。"))
+            return
+        targets = load_targets()
+        grp = targets.get("island_pw")
+        if grp:
+            _island_pw_api(targets).push_message(grp, TextSendMessage(text=_ipw.group_text(pw)))
+        if me:
+            line_bot_api.push_message(me, TextSendMessage(
+                text=f"✅ 知識島密碼已換成 {pw}" + ("，也發到群組了。" if grp else "。（還沒設定群組，請自己轉發）")))
+    except Exception as e:
+        print(f"[IslandPw] rotate {e}")
+        if me:
+            try:
+                line_bot_api.push_message(me, TextSendMessage(text=f"⚠️ 知識島換密碼失敗，密碼沒有變：{e}"))
+            except Exception:
+                pass
+
+
 # 動態表模組需要 load_targets / ELN bot，這兩個在上面才定義，這裡補給它
 try:
     import team_leave_notify as _tln
@@ -6279,6 +6368,8 @@ def start_scheduler():
     scheduler.add_job(job_drive_cleanup, CronTrigger(day_of_week="sun", hour=3, minute=0, timezone=TZ_TAIPEI_PYTZ), id="drive_cleanup", name="Drive清理")
     scheduler.add_job(job_econ_watch, IntervalTrigger(minutes=10, timezone=TZ_TAIPEI_PYTZ), id="econ_watch", name="經濟數據監控")
     scheduler.add_job(job_island_board_watch, CronTrigger(hour="7-22", minute="*/10", timezone=TZ_TAIPEI_PYTZ), id="island_board_watch", name="群島留言通知")
+    scheduler.add_job(job_island_pw_preview, CronTrigger(day_of_week="sun", hour=20, minute=0, timezone=TZ_TAIPEI_PYTZ), id="island_pw_preview", name="知識島密碼預告")
+    scheduler.add_job(job_island_pw_rotate, CronTrigger(day_of_week="mon", hour=7, minute=30, timezone=TZ_TAIPEI_PYTZ), id="island_pw_rotate", name="知識島換密碼")
     scheduler.add_job(job_econ_watch_hot, IntervalTrigger(minutes=2, timezone=TZ_TAIPEI_PYTZ), id="econ_watch_hot", name="經濟數據監控(加密)")
     scheduler.add_job(job_weekly_review, CronTrigger(day_of_week="fri", hour=17, minute=30, timezone=TZ_TAIPEI_PYTZ), id="weekly_review", name="本週回顧")
     scheduler.add_job(job_daily_report, CronTrigger(day_of_week="mon-sat", hour=6, minute=40, timezone=TZ_TAIPEI_PYTZ), id="daily_report", name="財經日報")
