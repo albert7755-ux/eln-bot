@@ -25,6 +25,7 @@ from sqlalchemy import text
 TZ_TAIPEI = timezone(timedelta(hours=8))
 WD = "一二三四五六日"
 WARN_LIMIT = 3  # 同一天全天不在達幾人就加註
+CAP_EXEMPT = {"Jack"}  # 不列入人力警示計算（與預排休假表的每日上限規則一致）
 
 _engine = None
 _bot = None
@@ -125,7 +126,7 @@ def build_week_text(today: date | None = None) -> str:
             else:
                 people.add(r["person"])
                 out.append(f"　・{r['person']} {_label(r['period'], r['kind'], r['note'])}")
-                if r["period"] == "全天":
+                if r["period"] == "全天" and r["person"] not in CAP_EXEMPT:
                     full.add(r["person"])
         if len(full) >= WARN_LIMIT:
             out.append(f"　⚠️ 全天不在 {len(full)} 人，留意人力")
@@ -176,7 +177,7 @@ def build_today_text(today: date | None = None) -> str | None:
             out.append(f"📌 {r['note'] or r['kind']}")
         else:
             out.append(f"・{r['person']} {_label(r['period'], r['kind'], r['note'])}")
-            if r["period"] == "全天":
+            if r["period"] == "全天" and r["person"] not in CAP_EXEMPT:
                 full.add(r["person"])
     if len(full) >= WARN_LIMIT:
         out.append(f"\n⚠️ 今天全天不在 {len(full)} 人，留意人力")
