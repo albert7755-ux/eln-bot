@@ -5044,11 +5044,22 @@ def _hot_send_draft(albert_uid: str):
         for i, g in enumerate(groups, 1):
             step = f"推第{i}個群"
             api = eln_group_bot_api if (g.get("bot") == "eln" and eln_group_bot_api is not None) else line_bot_api
-            try:
-                api.push_message(g["gid"], img_msg)
-                ok += 1
-            except BaseException as e:
-                fail.append(f"第{i}群：{str(e)[:120]}")
+            for _try in range(2):
+                try:
+                    api.push_message(g["gid"], img_msg)
+                    ok += 1
+                    break
+                except BaseException as e:
+                    _msg = getattr(getattr(e, "error", None), "message", "") or str(e)
+                    _code = getattr(e, "status_code", None)
+                    if _code == 429 and "monthly" not in _msg.lower() and _try == 0:
+                        import time as _t; _t.sleep(3)      # 短時間太多次 → 等一下再試一次
+                        continue
+                    _bot_name = "第二支機器人" if g.get("bot") == "eln" else "主機器人"
+                    if _code == 429 and "monthly" in _msg.lower():
+                        _msg = f"這支LINE帳號（{_bot_name}）本月免費訊息額度用完了（{_msg}）"
+                    fail.append(f"第{i}群：{_msg[:200]}")
+                    break
         write_job_log("熱銷TOP3", "success" if not fail else "partial",
                       f"{ok}群｜" + "、".join(d["names"]) + ("｜" + "；".join(fail) if fail else ""))
         step = "回報阿堡"
