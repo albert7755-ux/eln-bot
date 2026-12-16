@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from linebot import LineBotApi, WebhookHandler
 from linebot.exceptions import InvalidSignatureError
-from linebot.models import MessageEvent, TextMessage, TextSendMessage, FileMessage, ImageMessage, AudioMessage
+from linebot.models import MessageEvent, TextMessage, TextSendMessage, FileMessage, ImageMessage, AudioMessage, StickerMessage
 from sqlalchemy import create_engine, text
 from sqlalchemy import text as sql_text  # 別名:避免被函式內的區域變數 text 遮蔽
 from autotracking_core import calculate_from_file
@@ -1207,6 +1207,13 @@ async def callback2(request: Request):
         for ev in data.get("events", []):
             if ev.get("type") != "message":
                 continue
+            # 熱銷大群若掛在這支機器人:群裡有人發言(任何類型)→ 搭便車用回覆發今日熱銷圖
+            _src = ev.get("source", {})
+            if _src.get("type") in ("group", "room"):
+                from types import SimpleNamespace as _NS2
+                _gid = _src.get("groupId") or _src.get("roomId") or ""
+                if _hot_piggyback(_NS2(reply_token=ev.get("replyToken", "")), eln_group_bot_api, _gid):
+                    continue
             if ev.get("message", {}).get("type") != "text":
                 continue
             txt = ev["message"]["text"].strip()
@@ -2057,8 +2064,9 @@ def handle_text_message(event):
             HOT_DRAFT.pop(_albert_id, None)
             write_job_log("熱銷TOP3", "ready", "、".join(_d["names"]))
             _bot_api.reply_message(event.reply_token, TextSendMessage(
-                text="✅ 好了！請到每個大群打「熱銷」，龍蝦會用回覆把圖發出來（不花 LINE 額度）。\n"
-                     "今天之內群裡任何人打「熱銷」都會看到這張。"))
+                text="✅ 好了！今天每個大群只要有人發言（文字、貼圖、圖片都算），\n"
+                     "龍蝦就會順便把熱銷圖發出來，每個群只發一次，不花 LINE 額度。\n"
+                     "想馬上出現，可以自己在群裡發一則早安或貼圖。"))
             return
         if _is_albert and not is_group and text_raw in ("取消", "/熱銷 取消") and HOT_DRAFT.get(_albert_id):
             HOT_DRAFT.pop(_albert_id, None)
@@ -2093,7 +2101,7 @@ def handle_text_message(event):
                     save_targets(_targets)
                     _bot_api.reply_message(event.reply_token, TextSendMessage(
                         text=f"✅ 已加入熱銷推播（目前共 {len(_groups)} 個群）。\n"
-                             "阿堡確認後，在群裡打「熱銷」龍蝦就會回覆當天的熱銷圖。\n"
+                             "阿堡確認後，群裡當天第一則訊息出現時，龍蝦會順便發熱銷圖。\n"
                              "在這個群裡龍蝦不會回應其他訊息與圖片。\n移出請在群裡打 /熱銷 settarget off"))
                 return
             if is_group:
@@ -2101,21 +2109,12 @@ def handle_text_message(event):
             HOT_PENDING[_hot_here] = datetime.now(TZ_TAIPEI_PYTZ) + timedelta(minutes=10)
             _msg = ("📸 請在 10 分鐘內傳熱銷截圖（由上往下就是第 1、2、3… 名，最多 5 名）。\n"
                     "畫好會回覆預覽給你（約 30 秒，沒出現就打「預覽」），\n"
-                    "回「確認發送」後，到大群打「熱銷」就會出現。")
+                    "回「確認發送」後，大群有人發言時龍蝦就會順便發圖。")
             _msg += f"\n\n目前推播群組：{len(_groups)} 個" if _groups else "\n\n⚠️ 還沒設定大群：請先到大群打 /熱銷 settarget。"
             _bot_api.reply_message(event.reply_token, TextSendMessage(text=_msg))
             return
-        # 群裡打「熱銷」→ 用回覆發今天確認過的熱銷圖（回覆不算 LINE 額度）
-        if is_group and text_raw in ("熱銷", "熱銷TOP5", "熱銷 TOP5", "熱銷圖") and _hot_here in {g["gid"] for g in _hot_groups()}:
-            _r = _hot_ready_today()
-            if _r:
-                from linebot.models import ImageSendMessage
-                _bot_api.reply_message(event.reply_token, ImageSendMessage(
-                    original_content_url=_r["url"], preview_image_url=_r["preview"]))
-                write_job_log("熱銷TOP3", "replied", _hot_here[-6:])
-            elif _is_albert:
-                _bot_api.reply_message(event.reply_token, TextSendMessage(
-                    text="今天的熱銷圖還沒確認，請先私訊龍蝦 /熱銷 傳截圖，再回「確認發送」。"))
+        # 熱銷大群:阿堡確認後,群裡『任何人』今天第一次發言時,龍蝦順便用回覆發熱銷圖(回覆不算額度)
+        if is_group and _hot_piggyback(event, _bot_api, _hot_here):
             return
         # 熱銷大群：除了上面的指令，龍蝦一律不回應（500 人大群，避免被一般訊息或指令觸發）
         if is_group and _hot_here and _hot_here in {g["gid"] for g in _hot_groups()}:
@@ -5052,8 +5051,8 @@ def _hot_top3_job(image_data: bytes, albert_uid: str, reply_token: str = "", api
         names = [b["name"] for b in bonds]
         txt = TextSendMessage(
             text="🔍 熱銷圖預覽（大群還沒看到）\n" + "\n".join(f"{i}. {n}" for i, n in enumerate(names, 1))
-                 + note + "\n\n👉 請核對排名與條件。\n沒問題回「確認發送」，再到大群打「熱銷」，龍蝦就會回這張圖"
-                 "（用回覆不花 LINE 額度）\n有錯回「取消」")
+                 + note + "\n\n👉 請核對排名與條件。\n沒問題回「確認發送」，之後大群有人發言時龍蝦會順便發圖"
+                 "（不花 LINE 額度）\n有錯回「取消」")
         HOT_DRAFT[albert_uid] = {"url": url, "preview": preview, "names": names, "msgs": [img_msg, txt],
                                  "expires": datetime.now(TZ_TAIPEI_PYTZ) + timedelta(hours=3)}
         if not _send([img_msg, txt]):
@@ -5073,6 +5072,47 @@ def _hot_ready_today():
     if r.get("date") == datetime.now(TZ_TAIPEI_PYTZ).strftime("%Y-%m-%d") and r.get("url"):
         return r
     return None
+
+
+_HOT_LOCK = threading.Lock()
+
+
+def _hot_piggyback(event, api, gid) -> bool:
+    """熱銷大群裡有人發言(文字/貼圖/圖片)→ 若今天的熱銷圖已確認、且這個群今天還沒發過,
+    就用這則訊息的回覆權杖把圖發出去。回覆不算 LINE 額度,也不用有人打指令。
+    回傳 True 代表有發。"""
+    try:
+        if not gid or gid not in {g["gid"] for g in _hot_groups()}:
+            return False
+        with _HOT_LOCK:
+            t = load_targets() or {}
+            r = t.get("hot_ready") or {}
+            if r.get("date") != datetime.now(TZ_TAIPEI_PYTZ).strftime("%Y-%m-%d") or not r.get("url"):
+                return False
+            if gid in (r.get("replied") or []):
+                return False
+            from linebot.models import ImageSendMessage
+            api.reply_message(event.reply_token, ImageSendMessage(
+                original_content_url=r["url"], preview_image_url=r["preview"]))
+            r.setdefault("replied", []).append(gid)
+            t["hot_ready"] = r
+            save_targets(t)
+        write_job_log("熱銷TOP3", "replied", f"群{gid[-6:]}｜" + "、".join(r.get("names", [])))
+        return True
+    except Exception as e:
+        print("[HotPiggyback]", e)
+        return False
+
+
+@handler.add(MessageEvent, message=StickerMessage)
+def handle_sticker_message(event):
+    """貼圖:目前只用在熱銷大群搭便車發圖"""
+    try:
+        if event.source.type in ("group", "room"):
+            gid = event.source.group_id if event.source.type == "group" else event.source.room_id
+            _hot_piggyback(event, getattr(_current_bot_api, "api", None) or line_bot_api, gid)
+    except Exception as e:
+        print("[Sticker]", e)
 
 
 def _hot_send_draft(albert_uid: str):
@@ -5139,6 +5179,7 @@ def handle_image_message(event):
         if event.source.type in ("group", "room") and (is_bond_group_chat(ck) or is_bond_query_group(ck)):
             return  # 海外債群組不處理圖片
         if event.source.type in ("group", "room") and ck.split(":", 1)[1] in {g["gid"] for g in _hot_groups()}:
+            _hot_piggyback(event, _bot_api, ck.split(":", 1)[1])
             return  # 熱銷大群不處理圖片
         message_id = event.message.id
         content = _bot_api.get_message_content(message_id)
