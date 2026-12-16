@@ -2033,14 +2033,36 @@ def handle_text_message(event):
                      else getattr(event.source, "user_id", ""))
         _albert_id = os.getenv("LINE_USER_ID", "")
         _is_albert = bool(_albert_id) and getattr(event.source, "user_id", None) == _albert_id
+        if _is_albert and not is_group and text_raw in ("預覽", "/熱銷 預覽"):
+            _d = HOT_DRAFT.get(_albert_id)
+            if _d and _d.get("msgs"):
+                _bot_api.reply_message(event.reply_token, _d["msgs"][:5])
+            else:
+                _bot_api.reply_message(event.reply_token, TextSendMessage(
+                    text="目前沒有熱銷預覽。若剛傳完截圖，請等 30 秒再打一次「預覽」。"))
+            return
         if _is_albert and not is_group and text_raw in ("確認發送", "/熱銷 發送", "/熱銷 確認") and HOT_DRAFT.get(_albert_id):
-            _bot_api.reply_message(event.reply_token, TextSendMessage(text="📤 發送中..."))
-            import threading   # 這個函式後面有 local import threading，這裡要先 import，否則 UnboundLocalError
-            threading.Thread(target=_hot_send_draft, args=(_albert_id,), daemon=True).start()
+            _d = HOT_DRAFT.get(_albert_id)
+            if _d.get("bad") or not _d.get("url"):
+                _bot_api.reply_message(event.reply_token, TextSendMessage(text="這次沒有做出熱銷圖，請重新打 /熱銷 傳截圖。"))
+                return
+            if datetime.now(TZ_TAIPEI_PYTZ) > _d["expires"]:
+                HOT_DRAFT.pop(_albert_id, None)
+                _bot_api.reply_message(event.reply_token, TextSendMessage(text="⌛ 這張預覽已過期，請重新打 /熱銷 再傳一次截圖。"))
+                return
+            _t = load_targets() or {}
+            _t["hot_ready"] = {"url": _d["url"], "preview": _d["preview"], "names": _d["names"],
+                               "date": datetime.now(TZ_TAIPEI_PYTZ).strftime("%Y-%m-%d"), "replied": []}
+            save_targets(_t)
+            HOT_DRAFT.pop(_albert_id, None)
+            write_job_log("熱銷TOP3", "ready", "、".join(_d["names"]))
+            _bot_api.reply_message(event.reply_token, TextSendMessage(
+                text="✅ 好了！請到每個大群打「熱銷」，龍蝦會用回覆把圖發出來（不花 LINE 額度）。\n"
+                     "今天之內群裡任何人打「熱銷」都會看到這張。"))
             return
         if _is_albert and not is_group and text_raw in ("取消", "/熱銷 取消") and HOT_DRAFT.get(_albert_id):
             HOT_DRAFT.pop(_albert_id, None)
-            _bot_api.reply_message(event.reply_token, TextSendMessage(text="🗑️ 已作廢這張熱銷圖，大群不會收到。"))
+            _bot_api.reply_message(event.reply_token, TextSendMessage(text="🗑️ 已作廢這張熱銷圖。"))
             return
         if text_raw.startswith("/熱銷"):
             if not _is_albert:
@@ -2071,18 +2093,31 @@ def handle_text_message(event):
                     save_targets(_targets)
                     _bot_api.reply_message(event.reply_token, TextSendMessage(
                         text=f"✅ 已加入熱銷推播（目前共 {len(_groups)} 個群）。\n"
-                             "圖片會先私訊給阿堡核實，確認後才會發到群裡。\n"
+                             "阿堡確認後，在群裡打「熱銷」龍蝦就會回覆當天的熱銷圖。\n"
                              "在這個群裡龍蝦不會回應其他訊息與圖片。\n移出請在群裡打 /熱銷 settarget off"))
                 return
             if is_group:
                 return
             HOT_PENDING[_hot_here] = datetime.now(TZ_TAIPEI_PYTZ) + timedelta(minutes=10)
             _msg = ("📸 請在 10 分鐘內傳熱銷截圖（由上往下就是第 1、2、3… 名，最多 5 名）。\n"
-                    "畫好會先私訊給你核實，你回「確認發送」才會發到大群。")
+                    "畫好會回覆預覽給你（約 30 秒，沒出現就打「預覽」），\n"
+                    "回「確認發送」後，到大群打「熱銷」就會出現。")
             _msg += f"\n\n目前推播群組：{len(_groups)} 個" if _groups else "\n\n⚠️ 還沒設定大群：請先到大群打 /熱銷 settarget。"
             _bot_api.reply_message(event.reply_token, TextSendMessage(text=_msg))
             return
-        # 熱銷大群：除了上面的 /熱銷 指令，龍蝦一律不回應（500 人大群，避免被一般訊息或指令觸發）
+        # 群裡打「熱銷」→ 用回覆發今天確認過的熱銷圖（回覆不算 LINE 額度）
+        if is_group and text_raw in ("熱銷", "熱銷TOP5", "熱銷 TOP5", "熱銷圖") and _hot_here in {g["gid"] for g in _hot_groups()}:
+            _r = _hot_ready_today()
+            if _r:
+                from linebot.models import ImageSendMessage
+                _bot_api.reply_message(event.reply_token, ImageSendMessage(
+                    original_content_url=_r["url"], preview_image_url=_r["preview"]))
+                write_job_log("熱銷TOP3", "replied", _hot_here[-6:])
+            elif _is_albert:
+                _bot_api.reply_message(event.reply_token, TextSendMessage(
+                    text="今天的熱銷圖還沒確認，請先私訊龍蝦 /熱銷 傳截圖，再回「確認發送」。"))
+            return
+        # 熱銷大群：除了上面的指令，龍蝦一律不回應（500 人大群，避免被一般訊息或指令觸發）
         if is_group and _hot_here and _hot_here in {g["gid"] for g in _hot_groups()}:
             return
         # ── 固收科動態表：/leave settarget（Albert 設定週日推播群組）；/leave、下週動態 → 回下週動態 ──
@@ -4979,9 +5014,21 @@ def _hot_groups(targets=None):
     return []
 
 
-def _hot_top3_job(image_data: bytes, albert_uid: str):
-    """熱銷截圖 → 讀圖 → 報價檔校正 → 畫圖 → 先私訊阿堡核實（不直接推大群）"""
+def _hot_top3_job(image_data: bytes, albert_uid: str, reply_token: str = "", api=None):
+    """熱銷截圖 → 讀圖 → 報價檔校正 → 畫圖 → 用『回覆』把預覽給阿堡（回覆不算 LINE 額度）。
+    回覆權杖約 1 分鐘失效;來不及就存著,阿堡打「預覽」再回覆給他。"""
     import tempfile
+    api = api or line_bot_api
+
+    def _send(msgs):
+        if reply_token:
+            try:
+                api.reply_message(reply_token, msgs)
+                return True
+            except Exception as e:
+                print("[HotTop3] reply 失敗(可能逾時):", e)
+        return False
+
     try:
         import hot_bonds
         from radar_image import publish_image
@@ -4989,36 +5036,43 @@ def _hot_top3_job(image_data: bytes, albert_uid: str):
         out = os.path.join(tempfile.mkdtemp(), "hot_top3.jpg")
         bonds, probs = hot_bonds.build(image_data, str(BOND_PRICE_FILE), out)
         if probs:
-            line_bot_api.push_message(albert_uid, TextSendMessage(
+            msg = TextSendMessage(
                 text="⚠️ 熱銷圖沒有做出來，因為截圖有地方讀不清楚：\n・" + "\n・".join(probs[:6])
-                     + "\n\n請重新截一張清楚一點的，再打一次 /熱銷。"))
+                     + "\n\n請重新截一張清楚一點的，再打一次 /熱銷。")
+            HOT_DRAFT[albert_uid] = {"msgs": [msg], "bad": True,
+                                     "expires": datetime.now(TZ_TAIPEI_PYTZ) + timedelta(hours=3)}
+            _send([msg])
             write_job_log("熱銷TOP3", "skipped", "；".join(probs)[:500])
             return
         url, preview = publish_image(out)
         img_msg = ImageSendMessage(original_content_url=url, preview_image_url=preview)
-        groups = _hot_groups()
         unmatched = [b["name"] for b in bonds if not b.get("matched")]
         note = ("\n⚠️ 以下債券不在最新報價檔，圖上寫「條件請洽總行」：" + "、".join(unmatched)
                 if unmatched else "\n（條件皆取自最新報價檔）")
-        HOT_DRAFT[albert_uid] = {"url": url, "preview": preview,
-                                 "names": [b["name"] for b in bonds],
+        names = [b["name"] for b in bonds]
+        txt = TextSendMessage(
+            text="🔍 熱銷圖預覽（大群還沒看到）\n" + "\n".join(f"{i}. {n}" for i, n in enumerate(names, 1))
+                 + note + "\n\n👉 請核對排名與條件。\n沒問題回「確認發送」，再到大群打「熱銷」，龍蝦就會回這張圖"
+                 "（用回覆不花 LINE 額度）\n有錯回「取消」")
+        HOT_DRAFT[albert_uid] = {"url": url, "preview": preview, "names": names, "msgs": [img_msg, txt],
                                  "expires": datetime.now(TZ_TAIPEI_PYTZ) + timedelta(hours=3)}
-        if groups:
-            tail = (f"\n\n👉 請核對排名與條件。\n沒問題回「確認發送」→ 發到 {len(groups)} 個大群\n"
-                    "有錯回「取消」→ 作廢（3 小時內有效）")
-        else:
-            tail = "\n\n⚠️ 還沒設定大群，請先到大群打 /熱銷 settarget，再回「確認發送」。"
-        line_bot_api.push_message(albert_uid, [img_msg, TextSendMessage(
-            text="🔍 熱銷圖預覽（大群還沒收到）\n" + "\n".join(
-                f"{i}. {n}" for i, n in enumerate(HOT_DRAFT[albert_uid]["names"], 1)) + note + tail)])
-        write_job_log("熱銷TOP3", "preview", "、".join(HOT_DRAFT[albert_uid]["names"]))
+        if not _send([img_msg, txt]):
+            HOT_DRAFT[albert_uid]["unsent"] = True
+        write_job_log("熱銷TOP3", "preview", "、".join(names))
     except Exception as e:
         print("[HotTop3]", e, _traceback.format_exc())
         write_job_log("熱銷TOP3", "error", str(e))
-        try:
-            line_bot_api.push_message(albert_uid, TextSendMessage(text=f"❌ 熱銷 TOP3 失敗：{str(e)[:200]}"))
-        except Exception:
-            pass
+        HOT_DRAFT[albert_uid] = {"msgs": [TextSendMessage(text=f"❌ 熱銷圖失敗：{str(e)[:200]}")], "bad": True,
+                                 "expires": datetime.now(TZ_TAIPEI_PYTZ) + timedelta(hours=3)}
+        _send(HOT_DRAFT[albert_uid]["msgs"])
+
+
+def _hot_ready_today():
+    """今天確認過、可以在大群回覆的熱銷圖(存在 targets 檔,重開機也還在)"""
+    r = (load_targets() or {}).get("hot_ready") or {}
+    if r.get("date") == datetime.now(TZ_TAIPEI_PYTZ).strftime("%Y-%m-%d") and r.get("url"):
+        return r
+    return None
 
 
 def _hot_send_draft(albert_uid: str):
@@ -5096,8 +5150,9 @@ def handle_image_message(event):
         _exp = HOT_PENDING.get(_uid)
         if event.source.type == "user" and _exp and datetime.now(TZ_TAIPEI_PYTZ) <= _exp:
             HOT_PENDING.pop(_uid, None)
-            _bot_api.reply_message(event.reply_token, TextSendMessage(text="📥 收到熱銷截圖，讀圖畫圖中（約 30 秒）..."))
-            threading.Thread(target=_hot_top3_job, args=(image_data, _uid), daemon=True).start()
+            # 不先回「收到」:回覆權杖只能用一次,留給畫好的預覽圖(回覆不算 LINE 額度)
+            threading.Thread(target=_hot_top3_job, args=(image_data, _uid, event.reply_token, _bot_api),
+                             daemon=True).start()
             return
         invest_mode, _ = db_invest_get(ck)
         if invest_mode == "await_image":
