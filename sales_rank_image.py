@@ -95,7 +95,16 @@ def render_top3(bonds, date_label, out_path, title=None):
 
         # 名稱 + 代號
         nx = x0 + 160
-        nsize = _fit(d, b["name"], 48, x1 - nx - 30, bold=True)
+        # 右上角:專投 / 非專投 標籤
+        badge_w = 0
+        if b.get("pi") in ("專投", "非專投"):
+            _bt = "專投券" if b["pi"] == "專投" else "非專投券"
+            _bf, _bg = ((176, 32, 40), (252, 228, 228)) if b["pi"] == "專投" else ((20, 120, 70), (222, 244, 232))
+            _bw = d.textlength(_bt, font=_font(30)) + 36
+            d.rounded_rectangle([x1 - 30 - _bw, y + 34, x1 - 30, y + 84], radius=25, fill=_bg)
+            _text(d, (x1 - 30 - _bw / 2, y + 59), _bt, 30, fill=_bf, bold=True, anchor="mm")
+            badge_w = _bw + 20
+        nsize = _fit(d, b["name"], 48, x1 - nx - 30 - badge_w, bold=True)
         _text(d, (nx, y + 40), b["name"], nsize, bold=True)
         _ccy = f"　{b['ccy']}" if b.get("ccy") else ""
         _text(d, (nx, y + 104), f"{b.get('isin', '')}　{b.get('code', '')}{_ccy}", 28, fill=MUTED)

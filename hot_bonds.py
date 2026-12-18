@@ -108,6 +108,12 @@ def enrich_with_pricing(bonds: list, pricing_path) -> list:
         b["matched"] = bool(p)
         if not p:
             continue
+        try:
+            from bond_coupon_alert import pi_tag
+            _pt = pi_tag(p)
+            b["pi"] = "專投" if "專投" in _pt else ("非專投" if "一般" in _pt else "")
+        except Exception:
+            b["pi"] = ""
         b["remark"] = p.get("remark", "")
         b["years"] = p.get("years")
         if p.get("ccy"):
