@@ -1791,9 +1791,9 @@ def send_line_message(text):
     if not targets:
         print("[BondDaily] 無推播對象")
         return
+    from line_fallback import push_raw
     for to in targets:
-        payload = {"to": to, "messages": [{"type": "text", "text": safe_text}]}
-        response = requests.post(url, headers=headers, json=payload)
+        response = push_raw(to, [{"type": "text", "text": safe_text}])
         if response.status_code == 200:
             print(f"[BondDaily] LINE push success -> {to[:8]}...")
         else:

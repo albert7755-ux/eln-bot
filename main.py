@@ -406,6 +406,12 @@ if DATABASE_URL.startswith("postgres://"):
 elif DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
 
+# 主帳號推播額度用完(429)時,自動改用另一支帳號發(見 line_fallback.py)
+try:
+    import line_fallback as _line_fallback
+    _line_fallback.install()
+except Exception as _e:
+    print(f"[LineFallback] install 失敗: {_e}")
 line_bot_api = LineBotApi(LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
 

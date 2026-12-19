@@ -348,15 +348,12 @@ def send_line_image(image_url: str):
         "Content-Type": "application/json",
         "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}"
     }
-    payload = {
-        "to": LINE_USER_ID,
-        "messages": [{
-            "type": "image",
-            "originalContentUrl": image_url,
-            "previewImageUrl": image_url
-        }]
-    }
-    response = requests.post(url, headers=headers, json=payload)
+    from line_fallback import push_raw
+    response = push_raw(LINE_USER_ID, [{
+        "type": "image",
+        "originalContentUrl": image_url,
+        "previewImageUrl": image_url
+    }])
     if response.status_code == 200:
         print("[Image] LINE 圖片推播成功")
     else:
@@ -429,11 +426,8 @@ def send_line_message(text):
         "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}"
     }
     safe_text = clean_line_text(text[:4900])
-    payload = {
-        "to": LINE_USER_ID,
-        "messages": [{"type": "text", "text": safe_text}]
-    }
-    response = requests.post(url, headers=headers, json=payload)
+    from line_fallback import push_raw
+    response = push_raw(LINE_USER_ID, [{"type": "text", "text": safe_text}])
     if response.status_code == 200:
         print("LINE push success")
     else:
