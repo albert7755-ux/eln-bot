@@ -704,6 +704,29 @@ def _last_us_trading_day(today_tw):
     return d
 
 
+def _session_date_rule(today_tw):
+    """2026/12/21 日報把週四 Nvidia 大漲 12% 寫成『昨晚(週五)』:
+    明確告訴 AI 昨晚是哪一天,新聞要核對日期,更早的事不可說成昨晚。"""
+    from datetime import timedelta as _td
+    wk = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"]
+    try:
+        d = _expected_us_session(today_tw)
+        prev = d - _td(days=1)
+        while prev.weekday() >= 5 or _us_bond_holiday(prev):
+            prev -= _td(days=1)
+    except Exception:
+        return ""
+    f = lambda x: f"{x.month}/{x.day}({wk[x.weekday()]})"
+    return (
+        f"【極重要-日期】本報告所說的『昨晚』只指美東 {f(d)} 這一個交易日。"
+        f"搜尋到的每則新聞都要先核對發生日期:發生在 {f(prev)} 或更早的事件"
+        "(例如前一天的財報、個股大漲大跌、數據公布、官員談話),不可寫成『昨晚』,"
+        "也不可當成昨晚殖利率變動的原因;若要提,必須寫明是哪一天"
+        f"(例如『{wk[prev.weekday()]}』)並當作背景。"
+        "股市漲跌幅只能引用昨晚那個交易日的收盤數字。\n\n"
+    )
+
+
 def _us_bond_holiday(d):
     """美國債市休市日(market_calendar 的 USD 表,SIFMA 建議休市日);讀不到表就當沒休市。"""
     try:
@@ -1180,6 +1203,7 @@ def generate_bond_commentary(snapshot_text: str) -> str:
         "若標示『倒掛(20Y高於30Y)』代表 20年高於 30年(扭曲尚未修復)。"
         "你在文字中描述這兩組利差時,必須完全依照上方括號內的標示,"
         "嚴禁自行推算或寫出與其相反的方向,也不要重新計算數值。\n\n"
+        + _session_date_rule(datetime.now(tw_tz)) +
         f"請上網搜尋 {today_str} 前後最新的債券與利率相關新聞。\n"
         "【搜尋重點順序】\n"
         "1. 最優先:昨晚(美股交易時段)殖利率變動的『直接觸發事件』。務必逐一確認下列各類,不要只找到一個就停:\n"
