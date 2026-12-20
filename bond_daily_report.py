@@ -704,6 +704,22 @@ def _last_us_trading_day(today_tw):
     return d
 
 
+def _last_night_word(today_tw):
+    """台北今天對應的美國交易日若不是『前一天』(週一、連假後),就不能說『昨晚』。
+    2026/12/21(週一)日報把週五的事寫成『昨晚』,同事版本寫『上週五』才對。"""
+    from datetime import timedelta as _td
+    try:
+        base = today_tw.date() if hasattr(today_tw, "hour") else today_tw
+        d = _expected_us_session(today_tw)
+    except Exception:
+        return "昨晚"
+    if d == base - _td(days=1):
+        return "昨晚"
+    wk = ["一", "二", "三", "四", "五", "六", "日"]
+    same_week = base.isocalendar()[1] == d.isocalendar()[1]
+    return ("週" if same_week else "上週") + wk[d.weekday()]
+
+
 def _session_date_rule(today_tw):
     """2026/12/21 日報把週四 Nvidia 大漲 12% 寫成『昨晚(週五)』:
     明確告訴 AI 昨晚是哪一天,新聞要核對日期,更早的事不可說成昨晚。"""
@@ -723,7 +739,15 @@ def _session_date_rule(today_tw):
         "(例如前一天的財報、個股大漲大跌、數據公布、官員談話),不可寫成『昨晚』,"
         "也不可當成昨晚殖利率變動的原因;若要提,必須寫明是哪一天"
         f"(例如『{wk[prev.weekday()]}』)並當作背景。"
-        "股市漲跌幅只能引用昨晚那個交易日的收盤數字。\n\n"
+        "股市漲跌幅只能引用昨晚那個交易日的收盤數字。\n"
+        + (f"【用詞】今天不是緊接在交易日之後,全文請一律寫『{_last_night_word(today_tw)}』,"
+           "不要寫『昨晚』。\n" if _last_night_word(today_tw) != "昨晚" else "")
+        + "【搜尋方法】請用英文、帶上確切日期去搜,例如"
+        f"「Treasury yields {d:%B} {d.day} {d.year}」「Fed speakers {d:%B} {d.day} {d.year}」"
+        f"「economic data {d:%B} {d.day} {d.year}」「rate futures pricing Reuters {d:%B} {d.year}」。"
+        "必查:(1)當天公布的經濟數據實際值 vs 預期(含細項,如密大信心的通膨預期)"
+        "(2)當天發言的 Fed 官員與重點(3)利率期貨定價的升息/降息幅度(bp)"
+        "(4)本週接下來的重要數據與日期。優先採用 Reuters、Bloomberg、CNBC、WSJ 的報導。\n\n"
     )
 
 
@@ -1677,6 +1701,9 @@ def build_final_bond_report(data: dict) -> str:
         final_text += "\n\n🔄 另一種看法\n"
         final_text += _trim_dangling(other_view)
 
+    _w = _last_night_word(datetime.now(tw_tz))
+    if _w != "昨晚":
+        final_text = final_text.replace("昨晚", _w)
     return final_text.strip()
 
 
