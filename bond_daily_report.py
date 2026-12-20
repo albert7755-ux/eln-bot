@@ -1110,7 +1110,8 @@ def _featured_action_spec(b: dict) -> str:
         "不要寫「今天談的切入點是」「邏輯反而清楚」這類繞口的開場。\n"
         "     寫法:市況一兩句→名稱與1~2個最關鍵的條件(票息/到期或買回日)→適合哪一類客戶→"
         "最後用一句自然的話帶出必講風險,不可省略。不要把條件全部抄一遍,詳細條件看附件就好;"
-        "不要自己換算『每1萬美元配多少』,也不要寫最低申購金額。"
+        "不要自己換算『每1萬美元配多少』,也不要寫最低申購金額;"
+        "不要用括號把條件整串列出來,也不要寫「…的邏輯在於」這種句型,直接講重點。"
         "如果前幾天已經主推過同一檔,今天要換一個市況切入點,不要重複前幾天的說法。\n"
         "   ★第2段=今天的市場投資策略(不是產品介紹,不要再提第1段那檔),120字以內:"
         "根據今天的市況,給一個有立場的配置方向,天期必須是10年左右或10~20年"
@@ -1379,6 +1380,8 @@ def generate_bond_commentary(snapshot_text: str) -> str:
         "  地產 → 房地產　　美聯儲 → 聯準會　　國債 → 公債(美國公債)\n"
         "  數據亮眼→可用,但不要用『超預期』當動詞,寫『高於預期』\n"
         "另外,『長率』『短率』只在有對應數字時使用,不要拿來泛稱整條曲線。\n"
+        "【金額單位】英文 billion=十億:13 billion 美元要寫「130億美元」,22 billion 寫「220億美元」,"
+        "1 trillion=1兆;寫之前自己換算一次,不可寫成「13億美元」。\n"
         "【只輸出成品】不要輸出任何寫作過程的自言自語或檢查說明,例如「現在我需要確認字數」"
         "「字數:約100字,符合要求」「讓我重新整理」;也不要在正文寫「資料待確認」「數據可能有誤」。"
         "數據區標註不可引用的數字,就直接不提,不要解釋為什麼不提。\n"
@@ -1561,6 +1564,8 @@ def _shape_problems(secs: dict):
                     probs.append(f"今日操作思維的小標「{head}」太短,看不出主張")
                 if len(body) < 12:
                     probs.append(f"今日操作思維「{head}」那一段內容太少或留白")
+            if get_featured_bond() and len(blocks) >= 2 and len(blocks[1]) > 180:
+                probs.append(f"今日操作思維第2段過長({len(blocks[1])}字,上限120)")
         if len(a) > 160 and "\n" not in a:
             probs.append("今日操作思維沒有分段")
     t = (secs.get("今日專題") or "").strip()
@@ -1608,6 +1613,9 @@ def build_final_bond_report(data: dict) -> str:
         except Exception as e:
             print(f"[BondDaily] 重試失敗: {e}")
     secs = {k: _strip_meta(v) for k, v in secs.items()}
+    for _k in ("另一種看法", "今日專題"):          # 規定一段文字:多出來的段落多半是 AI 的備註
+        if secs.get(_k):
+            secs[_k] = re.split(r"\n\s*\n", secs[_k].strip())[0].strip()
     # 阿堡 12/14 改稿:不要「昨晚有兩件事推動殖利率走低。」這種開場總述
     if secs.get("殖利率動向解讀"):
         _ls = secs["殖利率動向解讀"].split("\n")
@@ -1654,10 +1662,26 @@ _META_LINE = re.compile(
     r"|^(好的|以下是)[,，:：]")
 
 
+# 一出現就代表後面是 AI 的自我檢查/重寫草稿 → 從這行起整段砍掉(2026/12/21 實際發生)
+_META_CUT = re.compile(
+    r"字數檢查|檢查字數|字數[:：]|✓|✔|[（(]重寫[)）]|重寫[:：]|不需要特別提|需要縮減|需要在\d|"
+    r"^[-•・]\s*(前言|殖利率動向|今日專題|今日操作思維|另一種看法)\s*[:：]|"
+    r"^(前言|殖利率動向解讀|今日專題|今日操作思維|另一種看法)\s*[（(]"
+    r"|^20年/30年利差[:：]")
+
+
 def _strip_meta(text: str) -> str:
-    """砍掉 AI 夾在內文裡的自言自語(「現在我需要確認字數」「字數:約100字,符合要求」等)"""
-    keep = [l for l in (text or "").split("\n") if not _META_LINE.search(l.strip())]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(keep)).strip()
+    """砍掉 AI 夾在內文裡的自言自語(「現在我需要確認字數」「字數:約100字,符合要求」等);
+    遇到自我檢查/重寫草稿的開頭,從那行起後面全部不要。"""
+    out = []
+    for l in (text or "").split("\n"):
+        t = l.strip()
+        if _META_CUT.search(t):
+            break
+        if _META_LINE.search(t):
+            continue
+        out.append(l)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
 def _public_snapshot(snapshot: str) -> str:
