@@ -590,6 +590,7 @@ def get_bond_market_data():
         "US10Y": "^TNX",      # 美國10年期
         "US30Y": "^TYX",      # 美國30年期
         "USDJPY": "JPY=X",    # 美元兌日圓
+        "USDTWD": "TWD=X",    # 美元兌新台幣(2026/12/21 阿堡要求加入)
         "LQD": "LQD",         # 投資等級公司債 ETF(信用市場溫度計)
         "HYG": "HYG",         # 非投資等級債 ETF
         "TLT": "TLT",         # 20年期以上美債 ETF(長債價格方向)
@@ -889,6 +890,10 @@ def build_bond_snapshot(data):
         lines.append(f"美元兌日圓:{d_jpy['price']:.2f} {arrow}{abs(d_jpy['change']):.2f}")
     else:
         lines.append("美元兌日圓:數據抓取失敗")
+    d_twd = data.get("USDTWD")
+    if d_twd:
+        arrow = updown_mark(d_twd["change"])
+        lines.append(f"美元兌新台幣:{d_twd['price']:.3f} {arrow}{abs(d_twd['change']):.3f}")
 
     lines.append("")
     lines.append("三、債券ETF與信用市場")
@@ -1410,12 +1415,14 @@ def generate_bond_commentary(snapshot_text: str) -> str:
         "立場中立,只呈現另一種觀點,不判斷誰對誰錯,不寫成投資建議,不提具體商品;"
         "也不要跟【今日操作思維】唱反調變成自打嘴巴,而是補上『主流以外的可能性』。\n\n"
         "- 總長度精簡,適合手機閱讀:五段文字合計約430~600字,寧可少寫也不要湊字數,但每段不可空白。\n\n"
+        + (_week_calendar_prompt() if _is_week_start() else "") +
         "輸出格式必須完全如下:\n\n"
         "【前言】\n(內容)\n\n"
         "【殖利率動向解讀】\n(內容)\n\n"
         "【今日專題】\n(內容)\n\n"
         "【今日操作思維】\n(內容)\n\n"
         "【另一種看法】\n(內容)\n"
+        + ("\n【本週焦點】\n(內容)\n" if _is_week_start() else "") +
         "格式硬性規定:五個標籤各自獨立成一行、標籤後換行再寫內容、每段都要有內容;"
         "不要粗體、不要 markdown、不要分隔線、不要把兩個標籤寫在同一行、不要改標籤名稱。\n"
         "【用語‧全篇適用】讀者是台灣的銀行理財同仁,一律用台灣金融業的講法,"
@@ -1492,12 +1499,37 @@ def generate_bond_commentary(snapshot_text: str) -> str:
     return full_text.strip()
 
 
+def _is_week_start():
+    """這份日報是不是本週第一份(週一;週一美國放假時也算,因為台北週一照常出刊)。"""
+    try:
+        return datetime.now(pytz.timezone("Asia/Taipei")).weekday() == 0
+    except Exception:
+        return False
+
+
+def _week_calendar_prompt():
+    """週一日報開頭的『📌 本週焦點』(2026/12/21 阿堡:參考同事版本,週一一開始就寫)。"""
+    from datetime import timedelta as _td
+    today = datetime.now(pytz.timezone("Asia/Taipei")).date()
+    end = today + _td(days=4)
+    return (
+        f"6.【本週焦點】(只有週一要寫)列出本週 {today.month}/{today.day}~{end.month}/{end.day} "
+        "美國與台灣最重要的 4~7 個事件,依時間排序,每行一個,格式固定為:\n"
+        "   12/22（二）23:00 美國12月消費者信心指數\n"
+        "   12/23（三）21:30 美國11月核心PCE物價指數（預期年增3.3%）\n"
+        "   時間一律換算成台灣時間;有市場預期值就放在括號裡;"
+        "包含 FOMC/央行會議、CPI/PCE/非農/GDP、重要公債標售、休市與提前收盤。"
+        "日期與時間要上網查證,查不到確切時間就只寫日期。不要加 - 或 • 等符號,不要寫評論。\n"
+    )
+
+
 SECTION_ALIASES = {
     "前言": ["前言", "開場", "摘要"],
     "殖利率動向解讀": ["殖利率動向解讀", "殖利率解讀", "動向解讀", "殖利率動向"],
     "今日專題": ["今日專題", "專題", "主題"],
     "今日操作思維": ["今日操作思維", "操作思維", "操作建議", "今日思維"],
     "另一種看法": ["另一種看法", "不同觀點", "反方觀點", "另一種觀點"],
+    "本週焦點": ["本週焦點", "本週行事曆", "本週重要事件"],
 }
 
 
@@ -1682,10 +1714,14 @@ def build_final_bond_report(data: dict) -> str:
         3: "投資等級債專題", 4: "央行政策專題", 5: "本週債市回顧", 6: "本週債市回顧",
     }
 
-    final_text = _public_snapshot(snapshot).replace(
-        "__INTRO__",
-        intro if intro else "昨晚債市持續消化利率與通膨訊號,殖利率變化詳見下表。"
-    )
+    _intro = intro if intro else "昨晚債市持續消化利率與通膨訊號,殖利率變化詳見下表。"
+    _cal = secs.get("本週焦點", "") if _is_week_start() else ""
+    if _cal:
+        _cal_lines = [l.strip().lstrip("-•・ ") for l in _cal.splitlines()
+                      if re.match(r"^\s*[-•・]?\s*\d{1,2}/\d{1,2}", l)]
+        if _cal_lines:
+            _intro += "\n\n📌 本週焦點（台灣時間）\n" + "\n".join(_cal_lines)
+    final_text = _public_snapshot(snapshot).replace("__INTRO__", _intro)
 
     final_text += "\n\n四、殖利率動向解讀\n"
     final_text += yields if yields else "美債殖利率變化反映市場對利率路徑的最新定價,建議留意後續數據。"
