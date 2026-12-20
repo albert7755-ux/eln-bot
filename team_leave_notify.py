@@ -277,6 +277,20 @@ def register(app, line_bot_api, engine, load_targets=None, eln_bot=None):
                 return JSONResponse({"ok": False, "error": str(e)[:200]}, status_code=500)
         return {"ok": True}
 
+    @app.get("/team-leave/push")
+    def team_leave_push(key: str = "", which: str = "week"):
+        """手動補發（例如推播額度用完那次沒發出去）：which=week 下週動態、which=today 今日狀態。只收 TEAM_LEAVE_KEY"""
+        if not _key() or key != _key():
+            return PlainTextResponse("unauthorized", status_code=403)
+        try:
+            msg = build_today_text() if which == "today" else build_week_text()
+            if not msg:
+                return PlainTextResponse("今天沒有人登記，不用發")
+            _push_team(msg)
+            return PlainTextResponse("✅ 已發送到科群組")
+        except Exception as e:
+            return PlainTextResponse(f"❌ 發送失敗：{str(e)[:300]}", status_code=500)
+
     @app.get("/team-leave/week")
     def team_leave_week(key: str = "", k: str = ""):
         """預覽下週動態。?k=查看用密碼（TEAM_LEAVE_VIEW_KEY）→ 手機版網頁，給官方帳號選單用"""
