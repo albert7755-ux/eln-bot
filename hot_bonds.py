@@ -196,6 +196,29 @@ def problems(bonds: list) -> list:
     return probs
 
 
+def _prev_session(today=None):
+    from datetime import timezone
+    today = today or datetime.now(timezone(timedelta(hours=8))).date()
+    d = today - timedelta(days=1)
+    try:
+        from market_calendar import holiday_name
+        while d.weekday() >= 5 or holiday_name(d, "TW"):
+            d -= timedelta(days=1)
+    except Exception:
+        while d.weekday() >= 5:
+            d -= timedelta(days=1)
+    return today, d
+
+
+def prev_session_word(today=None) -> str:
+    """標題用:前一營業日就是昨天→『昨日』;週一/連假後→『上週五』『週三』(2026/12/21 阿堡)"""
+    today, d = _prev_session(today)
+    if d == today - timedelta(days=1):
+        return "昨日"
+    same_week = today.isocalendar()[1] == d.isocalendar()[1]
+    return ("" if same_week else "上") + f"週{WEEK[d.weekday()]}"
+
+
 def prev_session_label(today=None) -> str:
     """昨天(前一個台灣營業日)的標籤,例:2026/12/09（週三）成交"""
     from datetime import timezone
@@ -219,5 +242,6 @@ def build(image_bytes: bytes, pricing_path, out_path):
     if not probs:
         add_tags(bonds)
     if not probs:
-        render_top3(bonds, prev_session_label(), out_path)
+        render_top3(bonds, prev_session_label(), out_path,
+                    title=f"{prev_session_word()}海外債熱銷 TOP {min(len(bonds), 5)}")
     return bonds, probs
