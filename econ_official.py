@@ -127,11 +127,19 @@ def get_official(key):
 
 
 # ---------- 已公布偵測(記錄最新參考月,出現更新的月份就是新數據) ----------
+# 建表只需做一次：每 2 分鐘重送 CREATE/ALTER 會觸發 Supabase 重讀整個資料庫結構，耗光磁碟 IO（2026/12/25）
+_TABLE_READY = False
+
+
 def ensure_table(engine, text):
+    global _TABLE_READY
+    if _TABLE_READY:
+        return
     with engine.begin() as conn:
         conn.execute(text("""CREATE TABLE IF NOT EXISTS econ_official_seen(
             event_key TEXT PRIMARY KEY, ref_month DATE NOT NULL,
             updated_at TIMESTAMPTZ DEFAULT NOW());"""))
+    _TABLE_READY = True
 
 
 def last_seen_month(engine, text, key):

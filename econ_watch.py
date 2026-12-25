@@ -191,7 +191,14 @@ def _is_plausible_day(key, now, calendar=None):
     return True
 
 
+# 建表只需做一次：每 2 分鐘重送 CREATE/ALTER 會觸發 Supabase 重讀整個資料庫結構，耗光磁碟 IO（2026/12/25）
+_TABLE_READY = False
+
+
 def ensure_table(engine, text):
+    global _TABLE_READY
+    if _TABLE_READY:
+        return
     with engine.begin() as conn:
         conn.execute(text("""
         CREATE TABLE IF NOT EXISTS econ_event_seen (
@@ -208,6 +215,7 @@ def ensure_table(engine, text):
         );"""))
         conn.execute(text("""
         ALTER TABLE econ_calendar ADD COLUMN IF NOT EXISTS event_time TEXT;"""))
+    _TABLE_READY = True
 
 
 def already_pushed(engine, text, key, day_key):
