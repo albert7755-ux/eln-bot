@@ -813,7 +813,14 @@ def build_bond_snapshot(data):
     closed, exp_d, act_d = detect_us_closed(data, today)
     if closed and act_d:
         wdm = ["一", "二", "三", "四", "五", "六", "日"]
-        lines.append(f"⚠️ 美債昨日（{exp_d:%m/%d} 週{wdm[exp_d.weekday()]}）休市，"
+        # 2026/12/28(週一)寫成「美債昨日(12/25)休市」——隔了週末就不是昨日
+        _ago = (today.date() - exp_d).days
+        if _ago == 1:
+            _when = "昨日"
+        else:
+            _same = today.date().isocalendar()[1] == exp_d.isocalendar()[1]
+            _when = ("" if _same else "上") + f"週{wdm[exp_d.weekday()]}"
+        lines.append(f"⚠️ 美債{_when}（{exp_d:%m/%d}）休市，"
                      f"以下為 {act_d:%m/%d}（週{wdm[act_d.weekday()]}）收盤數據，變動為該日對前一交易日。")
         lines.append("")
     src = data.get("CURVE_SOURCE")
@@ -1214,7 +1221,7 @@ def generate_bond_commentary(snapshot_text: str) -> str:
            "所以不可以寫『昨晚殖利率走升/回落』『假期後首個交易日』這類描述,"
            "也不要把數據的變動說成昨晚發生的事。前言與殖利率解讀請改寫成:"
            "說明昨日休市、上一交易日的收盤水位、以及今晚開盤市場將面對的事件(數據/會議)。\n\n"
-           if "美債昨日" in snapshot_text and "休市" in snapshot_text else "") +
+           if "⚠️ 美債" in snapshot_text and "休市" in snapshot_text else "") +
         "【極重要-油價】上方數據區已提供 WTI 與 Brent 的『昨晚收盤價與漲跌幅』(與美債同一交易日)。\n"
         "  (1) 文中出現的油價漲跌幅,必須與數據區一致。嚴禁寫出與數據區不同的百分比——"
         "例如數據區顯示 Brent -1.58%,就不可以寫『跌逾3%』。若兩者矛盾,一律以數據區為準。\n"
@@ -1508,19 +1515,64 @@ def _is_week_start():
 
 
 def _week_calendar_prompt():
-    """週一日報開頭的『📌 本週焦點』(2026/12/21 阿堡:參考同事版本,週一一開始就寫)。"""
+    """週一日報開頭的『📌 本週焦點』(2026/12/21 阿堡:參考同事版本,週一一開始就寫)。
+    2026/12/28:AI 自己換算台北時間錯了好幾項(美東週一的標售寫成週一、跨日沒進位),
+    改成 AI 只寫『美東日期+美東時間』,由程式換算成台北時間(自動處理夏令/冬令與跨日)。"""
     from datetime import timedelta as _td
     today = datetime.now(pytz.timezone("Asia/Taipei")).date()
     end = today + _td(days=4)
     return (
         f"6.【本週焦點】(只有週一要寫)列出本週 {today.month}/{today.day}~{end.month}/{end.day} "
-        "美國與台灣最重要的 4~7 個事件,依時間排序,每行一個,格式固定為:\n"
-        "   12/22（二）23:00 美國12月消費者信心指數\n"
-        "   12/23（三）21:30 美國11月核心PCE物價指數（預期年增3.3%）\n"
-        "   時間一律換算成台灣時間;有市場預期值就放在括號裡;"
-        "包含 FOMC/央行會議、CPI/PCE/非農/GDP、重要公債標售、休市與提前收盤。"
-        "日期與時間要上網查證,查不到確切時間就只寫日期。不要加 - 或 • 等符號,不要寫評論。\n"
+        "最重要的 5~8 個事件,依時間排序,每行一個。\n"
+        "   ★時間一律寫『美東當地日期與時間』,不要自己換算台北時間(系統會自動換算);"
+        "台灣、中國的事件寫當地時間並在時間後標 TW 或 CN。格式固定為:\n"
+        "   12/29 08:30 ET 美國11月耐久財訂單（預期+0.5%）\n"
+        "   12/29 13:00 ET 美國5年期公債標售（700億美元）\n"
+        "   12/31 09:30 CN 中國12月官方製造業PMI\n"
+        "   1/1 全天 元旦,美國、台灣股債市休市\n"
+        "   有市場預期值就放在括號裡。範圍:美國 FOMC/會議紀錄、CPI/PCE/非農/GDP/消費者信心等數據、"
+        "公債標售(寫規模)、休市與提前收盤;台灣央行、台灣景氣對策信號;中國官方PMI。"
+        "每一項的日期與時間都要上網查證(以官方行事曆、Reuters、Investing.com 為準),"
+        "查不到確切時間就寫『全天』。美國債市提前收盤依 SIFMA 建議,一般是美東下午2點,全文說法要一致。"
+        "不要加 - 或 • 等符號,不要寫評論。\n"
+        "   【內文提到這些事件時】只寫『週三公布的PCE』這種說法,不要在內文自己寫台北時間的鐘點,"
+        "以免和行事曆對不上。\n"
     )
+
+
+_CAL_RE = re.compile(r"^\s*[-•・]?\s*(\d{1,2})/(\d{1,2})\s*(?:[（(][^）)]*[）)])?\s*"
+                     r"(?:(\d{1,2}):(\d{2})\s*(ET|TW|CN|台北|美東)?|全天)?\s*(.+)$")
+
+
+def _calendar_lines(raw, today=None):
+    """把 AI 的『美東時間』行事曆換成台北時間,依時間排序。
+    回傳 ['12/29（二）21:30 美國11月耐久財訂單（預期+0.5%）', ...]"""
+    tw = pytz.timezone("Asia/Taipei")
+    tzmap = {"ET": pytz.timezone("America/New_York"), "美東": pytz.timezone("America/New_York"),
+             "CN": pytz.timezone("Asia/Shanghai"), "TW": tw, "台北": tw}
+    today = today or datetime.now(tw).date()
+    wk = "一二三四五六日"
+    out = []
+    for line in (raw or "").splitlines():
+        m = _CAL_RE.match(line)
+        if not m:
+            continue
+        mo, dd, hh, mi, zone, text = m.groups()
+        yr = today.year + (1 if int(mo) < today.month - 6 else 0)   # 12 月底寫到 1/1
+        try:
+            if hh is not None:
+                src = tzmap.get(zone or "ET", tzmap["ET"])
+                t = src.localize(datetime(yr, int(mo), int(dd), int(hh), int(mi))).astimezone(tw)
+                key, label = t.replace(tzinfo=None), f"{t.month}/{t.day}（{wk[t.weekday()]}）{t:%H:%M} "
+            else:
+                d0 = datetime(yr, int(mo), int(dd))
+                key, label = d0, f"{d0.month}/{d0.day}（{wk[d0.weekday()]}）"
+        except Exception:
+            continue
+        text = re.sub(r"(?<!\d),|,(?!\d)", "，", text.strip().lstrip(",，"))
+        out.append((key, label + text))
+    out.sort(key=lambda x: x[0])
+    return [l for _, l in out]
 
 
 SECTION_ALIASES = {
@@ -1717,10 +1769,9 @@ def build_final_bond_report(data: dict) -> str:
     _intro = intro if intro else "昨晚債市持續消化利率與通膨訊號,殖利率變化詳見下表。"
     _cal = secs.get("本週焦點", "") if _is_week_start() else ""
     if _cal:
-        _cal_lines = [l.strip().lstrip("-•・ ") for l in _cal.splitlines()
-                      if re.match(r"^\s*[-•・]?\s*\d{1,2}/\d{1,2}", l)]
+        _cal_lines = _calendar_lines(_cal)
         if _cal_lines:
-            _intro += "\n\n📌 本週焦點（台灣時間）\n" + "\n".join(_cal_lines)
+            _intro += "\n\n📌 本週焦點（以下皆為台北時間）\n" + "\n".join(_cal_lines)
     final_text = _public_snapshot(snapshot).replace("__INTRO__", _intro)
 
     final_text += "\n\n四、殖利率動向解讀\n"
