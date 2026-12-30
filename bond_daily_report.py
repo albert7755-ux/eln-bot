@@ -705,6 +705,32 @@ def _last_us_trading_day(today_tw):
     return d
 
 
+def _jgb_rule(snapshot_text):
+    """2026/12/30 阿堡:日債連日走高(當天 +7bp 到 2.80%),同事的 AI 有寫、我們的完全沒提。
+    原因是提示詞只叫 AI 找『美國』的觸發事件,日債數字放在表格裡卻沒要求解讀。
+    日債單日變動 >=3bp 就必須寫一段;並先算好美日10年利差,不讓 AI 自己算。"""
+    m = re.search(r"日本10年期公債[:：]\s*([\d.]+)%\s*(🔺|▼)?\s*(\d+)bp", snapshot_text or "")
+    u = re.search(r"^10年期[:：]\s*([\d.]+)%", snapshot_text or "", re.M)
+    if not m:
+        return ""
+    jgb, sign, bp = float(m.group(1)), m.group(2), int(m.group(3))
+    bp = -bp if sign == "▼" else bp
+    spread = f"美日10年期利差約 {round((float(u.group(1)) - jgb) * 100):.0f}bp(已算好,直接引用)。" if u else ""
+    mt = re.search(r"近一月走勢:.*?約([+-]\d+)bp", snapshot_text or "")
+    month = int(mt.group(1)) if mt else 0
+    if abs(bp) >= 3:
+        return (f"【必寫-日債】日本10年期公債殖利率單日{'上升' if bp > 0 else '下降'}{abs(bp)}bp 至 {jgb:.2f}%,"
+                "這是今天必須解讀的事件:【殖利率動向解讀】要有一個獨立的 📝 段落講日債,"
+                "請上網查:日債變動的原因(日銀升息預期、日債標售結果、日本財政/政治、日股走勢等),"
+                "德國、英國公債同一天是否同步上行(全球公債同步走高就要寫出來);"
+                f"{spread}再說明這對美債的意義:日本是美債最大海外持有國,日債利率走高、美日利差縮小,"
+                "日本機構把錢留在國內的誘因提高,美債的海外買盤可能減弱。\n\n")
+    if abs(month) >= 10:
+        return (f"【留意-日債】日本10年期公債近一個月變動約{month:+d}bp,趨勢明顯;"
+                f"若和美債走勢有關,可在【殖利率動向解讀】順帶一句。{spread}\n\n")
+    return ""
+
+
 def _last_night_word(today_tw):
     """台北今天對應的美國交易日若不是『前一天』(週一、連假後),就不能說『昨晚』。
     2026/12/21(週一)日報把週五的事寫成『昨晚』,同事版本寫『上週五』才對。"""
@@ -1267,7 +1293,7 @@ def generate_bond_commentary(snapshot_text: str) -> str:
         "若標示『倒掛(20Y高於30Y)』代表 20年高於 30年(扭曲尚未修復)。"
         "你在文字中描述這兩組利差時,必須完全依照上方括號內的標示,"
         "嚴禁自行推算或寫出與其相反的方向,也不要重新計算數值。\n\n"
-        + _session_date_rule(datetime.now(tw_tz)) +
+        + _session_date_rule(datetime.now(tw_tz)) + _jgb_rule(snapshot_text) +
         f"請上網搜尋 {today_str} 前後最新的債券與利率相關新聞。\n"
         "【搜尋重點順序】\n"
         "1. 最優先:昨晚(美股交易時段)殖利率變動的『直接觸發事件』。務必逐一確認下列各類,不要只找到一個就停:\n"
