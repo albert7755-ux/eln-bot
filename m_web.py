@@ -46,6 +46,7 @@ body{{font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",
 .empty{{text-align:center;color:#8A94A3;padding:50px 10px;font-size:15px;line-height:1.8}}
 .hot img{{width:100%;border-radius:14px;display:block;box-shadow:0 2px 8px rgba(0,30,60,.12)}}
 .ft{{text-align:center;color:#9AA4B2;font-size:12px;margin-top:20px;line-height:1.6}}
+.wm{{position:fixed;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:50;background-repeat:repeat;background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22220%22%20height%3D%22140%22%3E%3Ctext%20x%3D%22110%22%20y%3D%2278%22%20text-anchor%3D%22middle%22%20transform%3D%22rotate%28-28%20110%2070%29%22%20font-family%3D%22Noto%20Sans%20TC%2CPingFang%20TC%2CMicrosoft%20JhengHei%2Csans-serif%22%20font-size%3D%2213%22%20font-weight%3D%22700%22%20fill%3D%22rgba%28110%2C120%2C140%2C0.16%29%22%3E%E5%83%85%E4%BE%9B%E5%85%A7%E9%83%A8%E6%95%99%E8%82%B2%E8%A8%93%E7%B7%B4%E4%BD%BF%E7%94%A8%3C/text%3E%3C/svg%3E")}}
 .back{{color:#fff;text-decoration:none;font-size:14px;opacity:.9;display:inline-block;margin-bottom:6px}}
 """
 
@@ -56,8 +57,8 @@ def _page(title, sub, body, back=""):
             f'<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">'
             f'<title>{_e(title)}</title><style>{CSS}</style></head><body>'
             f'<div class="hd">{bk}<h1>{_e(title)}</h1><p>{_e(sub)}</p></div>'
-            f'<div class="wrap">{body}<div class="ft">價格與殖利率以總行當日報價檔為準<br>內部參考，請勿外傳</div></div>'
-            f'</body></html>')
+            f'<div class="wrap">{body}<div class="ft">※ 僅供內部教育訓練使用・請勿外流・非投資建議<br>價格與殖利率以總行當日報價檔為準</div></div>'
+            f'<div class="wm"></div></body></html>')
 
 
 def login_page(msg=""):

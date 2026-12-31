@@ -1105,9 +1105,8 @@ def bond_web_detail(request: Request, code: str = ""):
 
 # ══ 「愛債每一天」圖文選單手機網頁（2026/12/31）══════════════════════
 def _m_auth(request, token=""):
-    """回傳 (ok, token);密碼記在 cookie 30 天,選單連結可帶 ?token= 免輸入"""
-    tk = token or request.cookies.get("bond_tk", "")
-    return bool(BOND_UPLOAD_TOKEN) and tk == BOND_UPLOAD_TOKEN, tk
+    """2026/12/31 阿堡:選單網頁不用密碼(頁面已加「僅供內部教育訓練使用」浮水印)"""
+    return True, ""
 
 
 def _m_resp(html, tk):
