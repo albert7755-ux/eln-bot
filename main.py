@@ -1134,6 +1134,46 @@ def _m_bonds():
     return out
 
 
+@app.get("/m/quote", response_class=HTMLResponse)
+def m_quote(kw: str = "", ccy: str = "", yr: str = "", ytm: str = ""):
+    """查報價(免密碼,有教育訓練浮水印)"""
+    import m_web
+    from bond_coupon_alert import issuer_of
+    try:
+        y0, y1 = (float(x) for x in yr.split("-")) if yr else (None, None)
+    except ValueError:
+        y0 = y1 = None
+    try:
+        ymin = float(ytm) if ytm else None
+    except ValueError:
+        ymin = None
+    today = datetime.now(TZ_TAIPEI).date()
+    out = []
+    for b, t in _m_bonds():
+        if ccy and str(b.get("ccy") or "").upper() != ccy.upper():
+            continue
+        yrs = (b["maturity"] - today).days / 365.25
+        if y0 is not None and not (y0 <= yrs < y1):
+            continue
+        try:
+            yv = float(str(b.get("ytm_disp") or "").split("/")[0])
+        except ValueError:
+            yv = None
+        if ymin is not None and (yv is None or yv < ymin):
+            continue
+        if kw:
+            hay = " ".join(str(x or "") for x in (b.get("name"), issuer_of(b.get("name") or ""),
+                                                   b.get("isin"), b.get("code"))).lower()
+            if kw.strip().lower() not in hay:
+                continue
+        out.append((b, t, yv or 0))
+    out.sort(key=lambda x: -x[2])
+    mtime = (datetime.fromtimestamp(BOND_PRICE_FILE.stat().st_mtime, TZ_TAIPEI).strftime("%m/%d %H:%M")
+             if BOND_PRICE_FILE.exists() else "-")
+    return m_web.quote_page([(b, t) for b, t, _ in out[:60]], len(out),
+                            {"kw": kw, "ccy": ccy, "yr": yr, "ytm": ytm}, mtime)
+
+
 @app.get("/m/hot", response_class=HTMLResponse)
 def m_hot(request: Request, token: str = ""):
     import m_web

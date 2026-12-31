@@ -35,6 +35,8 @@ body{{font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",
 .dd b{{display:block;font-size:18px}} .dd span{{font-size:11px;opacity:.9}}
 .urgent{{background:#D64834}}
 .sec{{font-size:15px;font-weight:700;color:#44505F;margin:18px 4px 8px}}
+.flt{{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:0 0 12px}}
+.flt select{{font-size:15px;padding:9px 8px;border-radius:10px;border:1px solid #CFD8E2;background:#fff;color:#1E2530}}
 .srch{{display:flex;gap:8px;margin:4px 0 12px}}
 .srch input{{flex:1;font-size:16px;padding:11px 14px;border-radius:12px;border:1px solid #CFD8E2;outline:none}}
 .srch button{{font-size:16px;padding:0 18px;border-radius:12px;border:0;background:{C1};color:#fff}}
@@ -183,3 +185,23 @@ def issuer_detail(iss, cards, intro):
     body = (f'<div class="intro">{_e(intro)}</div>' if intro else "") + \
            f'<div class="sec">本行架上 {len(cards)} 檔</div>' + "".join(bond_card(b, t) for b, t in cards)
     return _page(iss, "發行機構簡介與架上債券", body, back="/m/issuer")
+
+
+# ── 查報價 ──
+def quote_page(rows, total, p, mtime):
+    def opt(name, choices):
+        return (f'<select name="{name}" onchange="this.form.submit()">' + "".join(
+            f'<option value="{_e(v)}"{" selected" if p.get(name, "") == v else ""}>{_e(t)}</option>'
+            for v, t in choices) + '</select>')
+    form = (f'<form method="get"><div class="srch"><input name="kw" value="{_e(p.get("kw", ""))}" '
+            f'placeholder="機構、債券名稱、ISIN 或代碼"><button>查詢</button></div><div class="flt">'
+            + opt("ccy", [("", "全部幣別"), ("USD", "美元"), ("AUD", "澳幣"), ("EUR", "歐元"), ("CNH", "人民幣")])
+            + opt("yr", [("", "全部年期"), ("0-3", "3年內"), ("3-7", "3～7年"), ("7-15", "7～15年"), ("15-99", "15年以上")])
+            + opt("ytm", [("", "殖利率不限"), ("4", "4% 以上"), ("5", "5% 以上"), ("6", "6% 以上")])
+            + '</div></form>')
+    if not rows:
+        body = form + '<div class="empty">找不到符合條件的債券<br>試試放寬條件或換個關鍵字</div>'
+    else:
+        more = f'<div class="empty" style="padding:10px">只顯示前 {len(rows)} 檔，請加條件縮小範圍</div>' if total > len(rows) else ""
+        body = form + f'<div class="sec">共 {total} 檔（殖利率高→低）</div>' + "".join(bond_card(b, t) for b, t in rows) + more
+    return _page("查報價", f"報價更新：{mtime}", body)
