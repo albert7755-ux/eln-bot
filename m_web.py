@@ -1,0 +1,184 @@
+"""
+m_web.py — 「愛債每一天」圖文選單用的手機網頁（2026/12/31 阿堡：理專看不懂指令，要點了就能用）
+
+/m/hot      熱銷 TOP5（最新確認的那張圖）
+/m/new      新券上架（產品代碼 WMBB+YYMM 判斷上架月份）
+/m/coupon   配息前申購截止
+/m/issuer   發行機構（搜尋＋清單 → 簡介＋架上債券）
+"""
+from html import escape as _e
+
+C1, C2 = "#0054A6", "#00A69C"      # 富邦藍、富邦綠（近似色）
+
+CSS = f"""
+*{{box-sizing:border-box;margin:0;padding:0}}
+body{{font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;
+ background:#F2F5F8;color:#1E2530;-webkit-text-size-adjust:100%}}
+.hd{{background:linear-gradient(120deg,{C1},{C2});color:#fff;padding:22px 18px 18px}}
+.hd h1{{font-size:22px;font-weight:700}} .hd p{{font-size:13px;opacity:.85;margin-top:4px}}
+.wrap{{padding:12px 12px 40px;max-width:720px;margin:0 auto}}
+.tabs{{display:flex;gap:8px;margin:4px 0 12px;overflow-x:auto}}
+.tab{{flex:0 0 auto;padding:8px 14px;border-radius:20px;background:#fff;color:#44505F;font-size:14px;
+ text-decoration:none;border:1px solid #DDE3EA}}
+.tab.on{{background:{C1};color:#fff;border-color:{C1}}}
+.card{{background:#fff;border-radius:14px;padding:14px 14px 12px;margin-bottom:10px;
+ box-shadow:0 1px 3px rgba(0,30,60,.06);display:block;color:inherit;text-decoration:none}}
+.nm{{font-size:17px;font-weight:700;line-height:1.35}}
+.sub{{font-size:12px;color:#7A8594;margin-top:3px}}
+.badge{{display:inline-block;font-size:12px;padding:2px 8px;border-radius:10px;margin-left:6px;vertical-align:2px}}
+.pi{{background:#FCE4E4;color:#C0392B}} .npi{{background:#DEF4E8;color:#147846}}
+.grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:8px 6px;margin-top:10px}}
+.k{{font-size:11px;color:#8A94A3}} .v{{font-size:16px;font-weight:600;margin-top:1px}}
+.hl{{color:{C1}}}
+.due{{display:flex;align-items:center;gap:10px;margin-bottom:8px}}
+.dd{{background:linear-gradient(120deg,{C1},{C2});color:#fff;border-radius:10px;padding:6px 10px;text-align:center;min-width:64px}}
+.dd b{{display:block;font-size:18px}} .dd span{{font-size:11px;opacity:.9}}
+.urgent{{background:#D64834}}
+.sec{{font-size:15px;font-weight:700;color:#44505F;margin:18px 4px 8px}}
+.srch{{display:flex;gap:8px;margin:4px 0 12px}}
+.srch input{{flex:1;font-size:16px;padding:11px 14px;border-radius:12px;border:1px solid #CFD8E2;outline:none}}
+.srch button{{font-size:16px;padding:0 18px;border-radius:12px;border:0;background:{C1};color:#fff}}
+.chips{{display:flex;flex-wrap:wrap;gap:8px}}
+.chip{{background:#fff;border:1px solid #DDE3EA;border-radius:18px;padding:7px 12px;font-size:14px;
+ color:#1E2530;text-decoration:none}} .chip i{{font-style:normal;color:#8A94A3;font-size:12px;margin-left:4px}}
+.intro{{background:#fff;border-radius:14px;padding:14px;font-size:15px;line-height:1.7;margin-bottom:12px;
+ border-left:4px solid {C2}}}
+.empty{{text-align:center;color:#8A94A3;padding:50px 10px;font-size:15px;line-height:1.8}}
+.hot img{{width:100%;border-radius:14px;display:block;box-shadow:0 2px 8px rgba(0,30,60,.12)}}
+.ft{{text-align:center;color:#9AA4B2;font-size:12px;margin-top:20px;line-height:1.6}}
+.back{{color:#fff;text-decoration:none;font-size:14px;opacity:.9;display:inline-block;margin-bottom:6px}}
+"""
+
+
+def _page(title, sub, body, back=""):
+    bk = f'<a class="back" href="{_e(back)}">‹ 返回</a>' if back else ""
+    return (f'<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">'
+            f'<title>{_e(title)}</title><style>{CSS}</style></head><body>'
+            f'<div class="hd">{bk}<h1>{_e(title)}</h1><p>{_e(sub)}</p></div>'
+            f'<div class="wrap">{body}<div class="ft">價格與殖利率以總行當日報價檔為準<br>內部參考，請勿外傳</div></div>'
+            f'</body></html>')
+
+
+def login_page(msg=""):
+    body = (f'<form class="srch" method="get"><input name="token" type="password" placeholder="請輸入密碼">'
+            f'<button>進入</button></form>'
+            + (f'<div class="empty">{_e(msg)}</div>' if msg else ""))
+    return _page("愛債每一天", "第一次使用請輸入密碼，之後會自動記住", body)
+
+
+def _v(x, suf=""):
+    s = "" if x is None else str(x).strip()
+    if s in ("", "None", "#N/A", "#VALUE!", "0", "nan"):
+        return "—"
+    return s + suf
+
+
+def _num(x, nd=2, suf=""):
+    try:
+        return f"{float(x):.{nd}f}{suf}"
+    except (TypeError, ValueError):
+        return _v(x, suf)
+
+
+def _badge(tag):
+    if "專投" in (tag or ""):
+        return '<span class="badge pi">專投券</span>'
+    if tag in ("一般", "非專投"):
+        return '<span class="badge npi">非專投券</span>'
+    return ""
+
+
+def bond_card(b, tag="", extra_top=""):
+    """b 是 read_bonds 的一筆"""
+    mat = f"{b['maturity']:%Y/%m/%d}" if b.get("maturity") else "—"
+    cpn = b.get("coupon")
+    try:
+        cpn_s = "零息" if float(cpn) == 0 else f"{float(cpn):g}%"
+    except (TypeError, ValueError):
+        cpn_s = _v(cpn)
+    rt = " / ".join(x for x in str(b.get("ratings") or "").split(" / ")
+                    if x and x.upper() not in ("N/A", "NA", "NONE", "NR"))
+    return (f'<div class="card">{extra_top}'
+            f'<div class="nm">{_e(str(b.get("name") or ""))}{_badge(tag)}</div>'
+            f'<div class="sub">{_e(str(b.get("ccy") or ""))}　{_e(str(b.get("code") or ""))}　{_e(str(b.get("isin") or ""))}</div>'
+            f'<div class="grid">'
+            f'<div><div class="k">票面</div><div class="v">{_e(cpn_s)}</div></div>'
+            f'<div><div class="k">配息</div><div class="v">{_e(_v(b.get("freq")))}</div></div>'
+            f'<div><div class="k">到期日</div><div class="v">{mat}</div></div>'
+            f'<div><div class="k">Offer</div><div class="v">{_e(_num(b.get("offer")))}</div></div>'
+            f'<div><div class="k">YTM</div><div class="v hl">{_e(_v(b.get("ytm_disp") or b.get("ytm")))}</div></div>'
+            f'<div><div class="k">最低申購</div><div class="v">{_e(_v(b.get("min_amt")))}</div></div>'
+            f'</div>'
+            + (f'<div class="sub" style="margin-top:8px">評等 {_e(rt)}</div>' if rt else "")
+            + '</div>')
+
+
+# ── 熱銷 ──
+def hot_page(r, today_str):
+    if not r.get("url"):
+        return _page("熱銷 TOP5", "昨日本行海外債銷售前五名",
+                     '<div class="empty">🔥 今天的熱銷 TOP5 還沒出爐<br>早上確認後就會出現在這裡</div>')
+    note = "" if r.get("date") == today_str else \
+        f'<div class="empty" style="padding:0 0 10px">今天的還沒出爐，這是最新一張（{_e(r.get("date", ""))}）</div>'
+    return _page("熱銷 TOP5", "昨日本行海外債銷售前五名・長按圖片可儲存轉傳",
+                 f'{note}<div class="hot"><img src="{_e(r["url"])}" alt="熱銷TOP5"></div>')
+
+
+# ── 新券上架 ──
+def new_page(groups):
+    """groups: [(label, [(bond, tag), ...]), ...]"""
+    if not any(bl for _, bl in groups):
+        return _page("新券上架", "近兩個月本行新上架海外債", '<div class="empty">最近沒有新上架的債券</div>')
+    body = ""
+    for label, bl in groups:
+        if not bl:
+            continue
+        body += f'<div class="sec">{_e(label)}（{len(bl)} 檔）</div>'
+        body += "".join(bond_card(b, t) for b, t in bl)
+    return _page("新券上架", "依上架月份排列，新的在上面", body)
+
+
+# ── 配息截止 ──
+def coupon_page(alerts, days, total_by_days):
+    tabs = "".join(
+        f'<a class="tab{" on" if d == days else ""}" href="?days={d}">{lab}'
+        f'{"" if total_by_days.get(d) is None else f"（{total_by_days[d]}）"}</a>'
+        for d, lab in ((3, "3天內"), (7, "7天內"), (14, "14天內")))
+    if not alerts:
+        body = f'<div class="tabs">{tabs}</div><div class="empty">這段期間沒有配息前要截止的債券</div>'
+    else:
+        cards = []
+        for a in alerts:
+            dl = a["days_left"]
+            urgent = " urgent" if dl <= 1 else ""
+            when = "今天截止" if dl == 0 else ("明天截止" if dl == 1 else f"{dl} 天後截止")
+            top = (f'<div class="due"><div class="dd{urgent}"><b>{a["last_trade"]:%m/%d}</b><span>最晚下單</span></div>'
+                   f'<div><div style="font-weight:700">{when}</div>'
+                   f'<div class="sub">配息日 {a["coupon_date"]:%m/%d}　T+{a["lag"]} 交割'
+                   f'{"　⚠️遇假日提前" if a.get("holiday_shift") else ""}</div></div></div>')
+            cards.append(bond_card(a, a.get("_tag", ""), top))
+        body = f'<div class="tabs">{tabs}</div>' + "".join(cards)
+    return _page("配息截止", "在最晚下單日前申購，就能領到這一期配息", body)
+
+
+# ── 發行機構 ──
+def issuer_index(kw, hits, popular):
+    form = (f'<form class="srch" method="get"><input name="q" value="{_e(kw)}" '
+            f'placeholder="輸入機構或債券名稱，例：蘋果、高盛"><button>搜尋</button></form>')
+    if kw:
+        if not hits:
+            body = form + f'<div class="empty">找不到「{_e(kw)}」<br>換個關鍵字試試，例如只打「摩根」</div>'
+        else:
+            body = form + '<div class="chips">' + "".join(
+                f'<a class="chip" href="?name={_e(i)}">{_e(i)}<i>{n} 檔</i></a>' for i, n in hits) + '</div>'
+    else:
+        body = form + '<div class="sec">架上機構（依檔數排序）</div><div class="chips">' + "".join(
+            f'<a class="chip" href="?name={_e(i)}">{_e(i)}<i>{n}</i></a>' for i, n in popular) + '</div>'
+    return _page("發行機構", "點機構名稱，看簡介和本行架上的債券", body)
+
+
+def issuer_detail(iss, cards, intro):
+    body = (f'<div class="intro">{_e(intro)}</div>' if intro else "") + \
+           f'<div class="sec">本行架上 {len(cards)} 檔</div>' + "".join(bond_card(b, t) for b, t in cards)
+    return _page(iss, "發行機構簡介與架上債券", body, back="/m/issuer")

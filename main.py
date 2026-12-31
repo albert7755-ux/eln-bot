@@ -1103,6 +1103,123 @@ def bond_web_detail(request: Request, code: str = ""):
     return _HR(bond_web.detail_page(b, hist, mtime))
 
 
+# ══ 「愛債每一天」圖文選單手機網頁（2026/12/31）══════════════════════
+def _m_auth(request, token=""):
+    """回傳 (ok, token);密碼記在 cookie 30 天,選單連結可帶 ?token= 免輸入"""
+    tk = token or request.cookies.get("bond_tk", "")
+    return bool(BOND_UPLOAD_TOKEN) and tk == BOND_UPLOAD_TOKEN, tk
+
+
+def _m_resp(html, tk):
+    from fastapi.responses import HTMLResponse as _HR
+    r = _HR(html)
+    if tk:
+        r.set_cookie("bond_tk", tk, max_age=86400 * 30, httponly=True, samesite="lax")
+    return r
+
+
+def _m_bonds():
+    """報價檔 → 加上顯示用欄位;沒有檔回 []"""
+    if not _BOND_RADAR_OK or not BOND_PRICE_FILE.exists():
+        return []
+    from bond_coupon_alert import read_bonds, pi_tag, _ytm_disp, first_num
+    today = datetime.now(TZ_TAIPEI).date()
+    out = []
+    for b in read_bonds(str(BOND_PRICE_FILE)):
+        if not b.get("maturity") or b["maturity"] <= today:
+            continue
+        b["ytm_disp"] = _ytm_disp(b.get("ytm"))
+        _m = first_num(b.get("min_amt"))
+        b["min_amt"] = f"{b.get('ccy', '')} {_m:,.0f}" if _m else b.get("min_amt")
+        out.append((b, pi_tag(b)))
+    return out
+
+
+@app.get("/m/hot", response_class=HTMLResponse)
+def m_hot(request: Request, token: str = ""):
+    import m_web
+    ok, tk = _m_auth(request, token)
+    if not ok:
+        return _m_resp(m_web.login_page("密碼錯誤" if token else ""), "")
+    r = (load_targets() or {}).get("hot_ready") or {}
+    return _m_resp(m_web.hot_page(r, datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d")), tk)
+
+
+@app.get("/m/new", response_class=HTMLResponse)
+def m_new(request: Request, token: str = ""):
+    """產品代碼 WMBB26120018 → 26 年 12 月上架;列本月與上個月"""
+    import m_web
+    ok, tk = _m_auth(request, token)
+    if not ok:
+        return _m_resp(m_web.login_page("密碼錯誤" if token else ""), "")
+    today = datetime.now(TZ_TAIPEI).date()
+    ym = [(today.year, today.month)]
+    ym.append((today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1))
+    groups = []
+    rows = _m_bonds()
+    for y, mth in ym:
+        key = f"WMBB{y % 100:02d}{mth:02d}"
+        bl = [(b, t) for b, t in rows if str(b.get("code") or "").upper().startswith(key)]
+        bl.sort(key=lambda x: str(x[0].get("code") or ""), reverse=True)
+        groups.append((f"{y}年{mth}月上架", bl))
+    return _m_resp(m_web.new_page(groups), tk)
+
+
+@app.get("/m/coupon", response_class=HTMLResponse)
+def m_coupon(request: Request, token: str = "", days: int = 7):
+    import m_web
+    ok, tk = _m_auth(request, token)
+    if not ok:
+        return _m_resp(m_web.login_page("密碼錯誤" if token else ""), "")
+    days = days if days in (3, 7, 14) else 7
+    al, counts = [], {}
+    if _BOND_RADAR_OK and BOND_PRICE_FILE.exists():
+        from bond_coupon_alert import build_alerts, pi_tag, _ytm_disp, first_num
+        today = datetime.now(TZ_TAIPEI).date()
+        allv = [a for a in build_alerts(str(BOND_PRICE_FILE), today, lookahead=30) if a["days_left"] >= 0]
+        for d in (3, 7, 14):
+            counts[d] = sum(1 for a in allv if a["days_left"] <= d)
+        for a in allv:
+            if a["days_left"] <= days:
+                a["_tag"] = pi_tag(a)
+                a["ytm_disp"] = _ytm_disp(a.get("ytm"))
+                _m = first_num(a.get("min_amt"))
+                a["min_amt"] = f"{a.get('ccy', '')} {_m:,.0f}" if _m else a.get("min_amt")
+                al.append(a)
+        al.sort(key=lambda a: (a["last_trade"], a["name"]))
+    return _m_resp(m_web.coupon_page(al, days, counts), tk)
+
+
+@app.get("/m/issuer", response_class=HTMLResponse)
+def m_issuer(request: Request, token: str = "", q: str = "", name: str = ""):
+    import m_web
+    ok, tk = _m_auth(request, token)
+    if not ok:
+        return _m_resp(m_web.login_page("密碼錯誤" if token else ""), "")
+    from bond_coupon_alert import issuer_of
+    rows = _m_bonds()
+    groups = {}
+    for b, t in rows:
+        groups.setdefault(issuer_of(b.get("name") or ""), []).append((b, t))
+    if name and name in groups:
+        intro = ""
+        try:
+            intro = get_issuer_intros([name]).get(name, "")
+        except Exception as e:
+            print(f"[M issuer] intro fail: {e}")
+        cards = sorted(groups[name], key=lambda x: x[0]["maturity"])
+        return _m_resp(m_web.issuer_detail(name, cards, intro), tk)
+    hits = []
+    if q:
+        try:
+            from bond_coupon_alert import search_issuers
+            hits = [(i, len(groups.get(i, bl))) for i, bl in search_issuers(str(BOND_PRICE_FILE), q, max_issuers=12)]
+        except Exception as e:
+            print(f"[M issuer] search fail: {e}")
+    popular = sorted(((i, len(v)) for i, v in groups.items()), key=lambda x: (-x[1], x[0]))
+    return _m_resp(m_web.issuer_index(q, hits, popular), tk)
+
+
 @app.get("/bond-upload", response_class=HTMLResponse)
 def bond_upload_page():
     return _BOND_UPLOAD_HTML.replace("__MSG__", "")
