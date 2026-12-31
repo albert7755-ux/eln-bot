@@ -1228,6 +1228,27 @@ async def callback2(request: Request):
             uid = ev.get("source", {}).get("userId", "")
             print(f"[ELN-G USER] uid={uid} msg={repr(txt[:50])}")
 
+            # ── 圖文選單按鈕(2026/12/31):熱銷 TOP5、敬請期待 ──
+            if txt.replace(" ", "").lower() in ("熱銷top5", "/熱銷top5", "/hot"):
+                from linebot.models import TextSendMessage as TSM, ImageSendMessage as ISM
+                _r = (load_targets() or {}).get("hot_ready") or {}
+                try:
+                    if _r.get("url"):
+                        _today = datetime.now(TZ_TAIPEI_PYTZ).strftime("%Y-%m-%d")
+                        _msgs = [ISM(original_content_url=_r["url"], preview_image_url=_r.get("preview") or _r["url"])]
+                        if _r.get("date") != _today:
+                            _msgs.append(TSM(text=f"📅 今天的熱銷圖還沒出爐，這是最新一張（{_r.get('date', '')} 確認）。"))
+                        eln_group_bot_api.reply_message(rtoken, _msgs)
+                    else:
+                        eln_group_bot_api.reply_message(rtoken, TSM(text="🔥 今天的熱銷 TOP5 還沒出爐，早上確認後就能在這裡看到喔！"))
+                except Exception as e:
+                    print(f"[ELN-G HOT MENU ERR] {e}")
+                continue
+            if txt.strip().lower() in ("to be continued", "tobecontinued", "敬請期待"):
+                from linebot.models import TextSendMessage as TSM
+                eln_group_bot_api.reply_message(rtoken, TSM(text="🚧 新功能準備中，敬請期待！\n有想要的功能，歡迎跟阿堡說 😎"))
+                continue
+
             # ==========================================
             # /綁定 名字：理專自助登記 LINE 代碼到 agent_line_ids
             # 新名字直接存；名字已綁給別人就擋下並通知 Albert
