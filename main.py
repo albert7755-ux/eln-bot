@@ -1134,19 +1134,42 @@ def _m_bonds():
     return out
 
 
+_RT_SCALE = {"AAA": 1, "AA+": 2, "AA": 3, "AA-": 4, "A+": 5, "A": 6, "A-": 7, "BBB+": 8, "BBB": 9, "BBB-": 10,
+             "BB+": 11, "BB": 12, "BB-": 13, "B+": 14, "B": 15, "B-": 16,
+             "AAA_M": 1, "AA1": 2, "AA2": 3, "AA3": 4, "A1": 5, "A2": 6, "A3": 7, "BAA1": 8, "BAA2": 9, "BAA3": 10,
+             "BA1": 11, "BA2": 12, "BA3": 13, "B1": 14, "B2": 15, "B3": 16}
+
+
+def _rt_level(ratings):
+    """三家評等取最好的一個,換成 1(AAA)～16(B-);沒評等回 None"""
+    best = None
+    for x in str(ratings or "").replace("／", "/").split("/"):
+        k = x.strip().upper().replace("*", "").split(" ")[0]
+        if k == "AAA" and "aaa" in x:
+            k = "AAA_M"
+        v = _RT_SCALE.get(k)
+        if v and (best is None or v < best):
+            best = v
+    return best
+
+
 @app.get("/m/quote", response_class=HTMLResponse)
-def m_quote(kw: str = "", ccy: str = "", yr: str = "", ytm: str = ""):
+def m_quote(kw: str = "", ccy: str = "", yr: str = "", ytm: str = "", pi: str = "", freq: str = "",
+            rt: str = "", snr: str = "", px: str = "", call: str = "", amt: str = "", sort: str = ""):
     """查報價(免密碼,有教育訓練浮水印)"""
     import m_web
-    from bond_coupon_alert import issuer_of
+    from bond_coupon_alert import issuer_of, first_num
+
+    def _fl(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
     try:
         y0, y1 = (float(x) for x in yr.split("-")) if yr else (None, None)
     except ValueError:
         y0 = y1 = None
-    try:
-        ymin = float(ytm) if ytm else None
-    except ValueError:
-        ymin = None
+    ymin, rmax, amax = _fl(ytm), _fl(rt), _fl(amt)
     today = datetime.now(TZ_TAIPEI).date()
     out = []
     for b, t in _m_bonds():
@@ -1155,23 +1178,66 @@ def m_quote(kw: str = "", ccy: str = "", yr: str = "", ytm: str = ""):
         yrs = (b["maturity"] - today).days / 365.25
         if y0 is not None and not (y0 <= yrs < y1):
             continue
-        try:
-            yv = float(str(b.get("ytm_disp") or "").split("/")[0])
-        except ValueError:
-            yv = None
+        yv = _fl(str(b.get("ytm_disp") or "").split("/")[0])
         if ymin is not None and (yv is None or yv < ymin):
             continue
+        if pi == "pi" and "專投" not in t:
+            continue
+        if pi == "npi" and "專投" in t:
+            continue
+        cpn = first_num(b.get("coupon"))
+        fq = str(b.get("freq") or "")
+        if freq == "zero":
+            if cpn:
+                continue
+        elif freq:
+            if not cpn or freq not in fq or (freq == "年" and "半年" in fq):
+                continue
+        if rmax is not None:
+            lv = _rt_level(b.get("ratings"))
+            if lv is None or lv > rmax:
+                continue
+        sn = str(b.get("seniority") or "")
+        if snr == "sub" and "次" not in sn:
+            continue
+        if snr == "senior" and ("次" in sn or "主權" in sn or not sn):
+            continue
+        if snr == "gov" and "主權" not in sn:
+            continue
+        off = first_num(b.get("offer"))
+        if px == "disc" and not (off and off < 100):
+            continue
+        if px == "prem" and not (off and off >= 100):
+            continue
+        rm = str(b.get("remark") or "")
+        callable_ = ("買回" in rm) or ("贖回" in rm) or ("CALL" in rm.upper())
+        if call == "yes" and not callable_:
+            continue
+        if call == "no" and callable_:
+            continue
+        if amax is not None:
+            mv = first_num(str(b.get("min_amt") or "").replace(",", "").split(" ")[-1])
+            if mv is None or mv > amax:
+                continue
         if kw:
             hay = " ".join(str(x or "") for x in (b.get("name"), issuer_of(b.get("name") or ""),
                                                    b.get("isin"), b.get("code"))).lower()
             if kw.strip().lower() not in hay:
                 continue
-        out.append((b, t, yv or 0))
-    out.sort(key=lambda x: -x[2])
+        out.append((b, t, yv or 0, off or 999, cpn or 0))
+    if sort == "mat":
+        out.sort(key=lambda x: x[0]["maturity"])
+    elif sort == "px":
+        out.sort(key=lambda x: x[3])
+    elif sort == "cpn":
+        out.sort(key=lambda x: -x[4])
+    else:
+        out.sort(key=lambda x: -x[2])
     mtime = (datetime.fromtimestamp(BOND_PRICE_FILE.stat().st_mtime, TZ_TAIPEI).strftime("%m/%d %H:%M")
              if BOND_PRICE_FILE.exists() else "-")
-    return m_web.quote_page([(b, t) for b, t, _ in out[:60]], len(out),
-                            {"kw": kw, "ccy": ccy, "yr": yr, "ytm": ytm}, mtime)
+    params = dict(kw=kw, ccy=ccy, yr=yr, ytm=ytm, pi=pi, freq=freq, rt=rt, snr=snr, px=px,
+                  call=call, amt=amt, sort=sort)
+    return m_web.quote_page([x[:2] for x in out[:60]], len(out), params, mtime)
 
 
 @app.get("/m/hot", response_class=HTMLResponse)

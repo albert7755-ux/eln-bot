@@ -37,6 +37,15 @@ body{{font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",
 .sec{{font-size:15px;font-weight:700;color:#44505F;margin:18px 4px 8px}}
 .flt{{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:0 0 12px}}
 .flt select{{font-size:15px;padding:9px 8px;border-radius:10px;border:1px solid #CFD8E2;background:#fff;color:#1E2530}}
+.more{{background:#fff;border:1px solid #DDE3EA;border-radius:12px;margin:0 0 10px}}
+.more summary{{padding:11px 14px;font-size:15px;font-weight:600;color:{C1};cursor:pointer;list-style:none}}
+.more summary::-webkit-details-marker{{display:none}} .more summary::after{{content:' ▾'}} .more[open] summary::after{{content:' ▴'}}
+.more summary b{{background:{C1};color:#fff;border-radius:10px;font-size:12px;padding:1px 7px;margin-left:6px}}
+.mg{{display:grid;grid-template-columns:1fr 1fr;gap:10px 8px;padding:0 12px 12px}}
+.mf{{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#7A8594}}
+.mf select{{font-size:15px;padding:9px 6px;border-radius:10px;border:1px solid #CFD8E2;background:#fff;color:#1E2530;width:100%}}
+.bar{{display:flex;align-items:flex-end;gap:10px;margin:0 0 6px}} .sortf{{flex:1}}
+.clr{{font-size:14px;color:#7A8594;padding:10px 4px;white-space:nowrap}}
 .srch{{display:flex;gap:8px;margin:4px 0 12px}}
 .srch input{{flex:1;font-size:16px;padding:11px 14px;border-radius:12px;border:1px solid #CFD8E2;outline:none}}
 .srch button{{font-size:16px;padding:0 18px;border-radius:12px;border:0;background:{C1};color:#fff}}
@@ -188,20 +197,39 @@ def issuer_detail(iss, cards, intro):
 
 
 # ── 查報價 ──
+QUOTE_MORE = [
+    ("pi", "客戶類型", [("", "全部"), ("npi", "非專投"), ("pi", "專投券")]),
+    ("freq", "配息頻率", [("", "全部"), ("月", "月配"), ("季", "季配"), ("半年", "半年配"), ("年", "年配"), ("zero", "零息")]),
+    ("rt", "信用評等", [("", "不限"), ("10", "投資等級（BBB- 以上）"), ("7", "A- 以上"), ("4", "AA- 以上")]),
+    ("snr", "債券順位", [("", "全部"), ("senior", "優先順位"), ("sub", "次順位"), ("gov", "主權債（政府公債）")]),
+    ("px", "價格", [("", "不限"), ("disc", "折價（低於 100）"), ("prem", "溢價（100 以上）")]),
+    ("call", "提前買回", [("", "不限"), ("no", "不可提前買回"), ("yes", "可提前買回")]),
+    ("amt", "最低申購", [("", "不限"), ("10000", "1 萬以下"), ("50000", "5 萬以下")]),
+]
+QUOTE_SORT = [("", "殖利率 高→低"), ("mat", "到期日 近→遠"), ("px", "價格 低→高"), ("cpn", "票面 高→低")]
+
+
 def quote_page(rows, total, p, mtime):
-    def opt(name, choices):
-        return (f'<select name="{name}" onchange="this.form.submit()">' + "".join(
+    def opt(name, choices, auto=True):
+        oc = ' onchange="this.form.submit()"' if auto else ""
+        return (f'<select name="{name}"{oc}>' + "".join(
             f'<option value="{_e(v)}"{" selected" if p.get(name, "") == v else ""}>{_e(t)}</option>'
             for v, t in choices) + '</select>')
+    n_more = sum(1 for k, _, _ in QUOTE_MORE if p.get(k))
+    more = "".join(f'<label class="mf"><span>{_e(lab)}</span>{opt(k, ch)}</label>' for k, lab, ch in QUOTE_MORE)
     form = (f'<form method="get"><div class="srch"><input name="kw" value="{_e(p.get("kw", ""))}" '
             f'placeholder="機構、債券名稱、ISIN 或代碼"><button>查詢</button></div><div class="flt">'
             + opt("ccy", [("", "全部幣別"), ("USD", "美元"), ("AUD", "澳幣"), ("EUR", "歐元"), ("CNH", "人民幣")])
             + opt("yr", [("", "全部年期"), ("0-3", "3年內"), ("3-7", "3～7年"), ("7-15", "7～15年"), ("15-99", "15年以上")])
             + opt("ytm", [("", "殖利率不限"), ("4", "4% 以上"), ("5", "5% 以上"), ("6", "6% 以上")])
-            + '</div></form>')
+            + f'</div><details class="more"{" open" if n_more else ""}><summary>更多篩選'
+            + (f'<b>{n_more}</b>' if n_more else "") + f'</summary><div class="mg">{more}</div></details>'
+            + f'<div class="bar"><label class="mf sortf"><span>排序</span>{opt("sort", QUOTE_SORT)}</label>'
+            + '<a class="clr" href="?">清除條件</a></div></form>')
+    sort_lab = dict(QUOTE_SORT).get(p.get("sort", ""), "")
     if not rows:
-        body = form + '<div class="empty">找不到符合條件的債券<br>試試放寬條件或換個關鍵字</div>'
+        body = form + '<div class="empty">找不到符合條件的債券<br>試試放寬條件，或按「清除條件」</div>'
     else:
-        more = f'<div class="empty" style="padding:10px">只顯示前 {len(rows)} 檔，請加條件縮小範圍</div>' if total > len(rows) else ""
-        body = form + f'<div class="sec">共 {total} 檔（殖利率高→低）</div>' + "".join(bond_card(b, t) for b, t in rows) + more
+        extra = f'<div class="empty" style="padding:10px">只顯示前 {len(rows)} 檔，請加條件縮小範圍</div>' if total > len(rows) else ""
+        body = form + f'<div class="sec">共 {total} 檔（{_e(sort_lab)}）</div>' + "".join(bond_card(b, t) for b, t in rows) + extra
     return _page("查報價", f"報價更新：{mtime}", body)
