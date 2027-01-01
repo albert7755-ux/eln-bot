@@ -118,6 +118,7 @@ def bond_card(b, tag="", extra_top=""):
         cpn_s = _v(cpn)
     rt = " / ".join(x for x in str(b.get("ratings") or "").split(" / ")
                     if x and x.upper() not in ("N/A", "NA", "NONE", "NR"))
+    pxd = f'（{b["px_date"]:%m/%d}）' if b.get("px_date") else ""
     return (f'<div class="card">{extra_top}'
             f'<div class="nm">{_e(str(b.get("name") or ""))}{_badge(tag)}</div>'
             f'<div class="sub">{_e(str(b.get("ccy") or ""))}　{_e(str(b.get("code") or ""))}　{_e(str(b.get("isin") or ""))}</div>'
@@ -125,11 +126,14 @@ def bond_card(b, tag="", extra_top=""):
             f'<div><div class="k">票面</div><div class="v">{_e(cpn_s)}</div></div>'
             f'<div><div class="k">配息</div><div class="v">{_e(_v(b.get("freq")))}</div></div>'
             f'<div><div class="k">到期日</div><div class="v">{mat}</div></div>'
-            f'<div><div class="k">Offer</div><div class="v">{_e(_num(b.get("offer")))}</div></div>'
+            f'<div><div class="k">Offer{pxd}</div>'
+            f'<div class="v">{_e(_num(b.get("offer")))}</div></div>'
             f'<div><div class="k">YTM</div><div class="v hl">{_e(_v(b.get("ytm_disp") or b.get("ytm")))}</div></div>'
             f'<div><div class="k">最低申購</div><div class="v">{_e(_v(b.get("min_amt")))}</div></div>'
             f'</div>'
             + (f'<div class="sub" style="margin-top:8px">評等 {_e(rt)}</div>' if rt else "")
+            + (f'<div class="sub" style="margin-top:4px;color:#B26B00">⚠️ 今日總行未報價，Offer／YTM 為 {b["px_date"]:%m/%d} 報價</div>'
+               if b.get("px_date") else "")
             + '</div>')
 
 

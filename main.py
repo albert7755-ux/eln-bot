@@ -1131,7 +1131,34 @@ def _m_bonds():
         _m = first_num(b.get("min_amt"))
         b["min_amt"] = f"{b.get('ccy', '')} {_m:,.0f}" if _m else b.get("min_amt")
         out.append((b, pi_tag(b)))
+    _m_fill_stale([b for b, _ in out])
     return out
+
+
+def _m_fill_stale(bonds):
+    """今天報價檔沒報價(總行當天沒報)的券 → 改用資料庫裡最近一天有報價的價格,並記下日期"""
+    from bond_coupon_alert import first_num
+    miss = [b for b in bonds if not first_num(b.get("offer")) and b.get("isin")]
+    if not miss:
+        return
+    try:
+        with engine.begin() as conn:
+            rs = conn.execute(text("""
+                SELECT DISTINCT ON (isin) isin, snap_date, offer, ytm FROM bond_price_history
+                WHERE isin = ANY(:i) AND offer > 1 AND snap_date >= CURRENT_DATE - INTERVAL '30 day'
+                ORDER BY isin, snap_date DESC"""), {"i": [b["isin"] for b in miss]}).fetchall()
+    except Exception as e:
+        print(f"[M stale] {e}")
+        return
+    last = {r[0]: r for r in rs}
+    for b in miss:
+        r = last.get(b["isin"])
+        if not r:
+            continue
+        b["offer"] = r[2]
+        if r[3] is not None and 0 < r[3] <= 25:
+            b["ytm_disp"] = f"{round(r[3], 2):g}"
+        b["px_date"] = r[1]
 
 
 _RT_SCALE = {"AAA": 1, "AA+": 2, "AA": 3, "AA-": 4, "A+": 5, "A": 6, "A-": 7, "BBB+": 8, "BBB": 9, "BBB-": 10,
@@ -1323,6 +1350,7 @@ def m_coupon(request: Request, token: str = "", days: int = 7):
                 _m = first_num(a.get("min_amt"))
                 a["min_amt"] = f"{a.get('ccy', '')} {_m:,.0f}" if _m else a.get("min_amt")
                 al.append(a)
+        _m_fill_stale(al)
         al.sort(key=lambda a: (a["last_trade"], a["name"]))
     return _m_resp(m_web.coupon_page(al, days, counts), tk)
 
