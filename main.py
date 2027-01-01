@@ -1241,13 +1241,45 @@ def m_quote(kw: str = "", ccy: str = "", yr: str = "", ytm: str = "", pi: str = 
 
 
 @app.get("/m/hot", response_class=HTMLResponse)
-def m_hot(request: Request, token: str = ""):
+def m_hot(n: int = 5):
+    """熱銷排行:近 N 個交易日累積。全部天數都有銷量 → 依銷量加總;否則依名次計分。銷量不顯示。"""
     import m_web
-    ok, tk = _m_auth(request, token)
-    if not ok:
-        return _m_resp(m_web.login_page("密碼錯誤" if token else ""), "")
-    r = (load_targets() or {}).get("hot_ready") or {}
-    return _m_resp(m_web.hot_page(r, datetime.now(TZ_TAIPEI).strftime("%Y-%m-%d")), tk)
+    n = n if n in (5, 10, 20) else 5
+    rows = []
+    try:
+        with engine.begin() as conn:
+            rows = conn.execute(text("""
+                SELECT trade_date, rank, isin, name, amount FROM hot_sales
+                WHERE trade_date IN (SELECT DISTINCT trade_date FROM hot_sales ORDER BY trade_date DESC LIMIT :n)
+                ORDER BY trade_date DESC, rank"""), {"n": n}).fetchall()
+    except Exception as e:
+        print(f"[M hot] {e}")
+    dates = sorted({r[0] for r in rows}, reverse=True)
+    use_amount = bool(rows) and all(r[4] is not None for r in rows)
+    _nk = lambda x: re.sub(r"\s+", "", str(x or ""))
+    agg = {}
+    for d, rk, isin, name, amt in rows:
+        it = agg.setdefault(_nk(name), {"name": name, "isin": isin, "days": [], "pts": 0, "amt": 0.0})
+        it["days"].append((d, rk))
+        it["pts"] += max(0, 6 - rk)
+        it["amt"] += float(amt or 0)
+        if isin and not it["isin"]:
+            it["isin"] = isin
+    items = list(agg.values())
+    if use_amount:
+        items.sort(key=lambda x: -x["amt"])
+    else:
+        items.sort(key=lambda x: (-x["pts"], -len(x["days"]), min(r for _, r in x["days"])))
+    by_isin, by_name = {}, {}
+    for bd, t in _m_bonds():
+        by_isin[bd.get("isin")] = (bd, t)
+        by_name[_nk(bd.get("name"))] = (bd, t)
+    out = []
+    for it in items[:15]:
+        hit = by_isin.get(it["isin"]) or by_name.get(_nk(it["name"]))
+        out.append({"name": it["name"], "days": it["days"],
+                    "bond": hit[0] if hit else None, "tag": hit[1] if hit else ""})
+    return m_web.rank_page(out, n, use_amount, dates)
 
 
 @app.get("/m/new", response_class=HTMLResponse)
@@ -2310,6 +2342,11 @@ def handle_text_message(event):
             _t["hot_ready"] = {"url": _d["url"], "preview": _d["preview"], "names": _d["names"],
                                "date": datetime.now(TZ_TAIPEI_PYTZ).strftime("%Y-%m-%d"), "replied": []}
             save_targets(_t)
+            try:
+                import hot_bonds as _hb
+                hot_sales_save(_hb._prev_session()[1], _d.get("rows") or [], "confirm")
+            except Exception as _e:
+                print("[HotSales] save fail:", _e)
             HOT_DRAFT.pop(_albert_id, None)
             write_job_log("熱銷TOP3", "ready", "、".join(_d["names"]))
             _bot_api.reply_message(event.reply_token, TextSendMessage(
@@ -2354,6 +2391,18 @@ def handle_text_message(event):
                              "在這個群裡龍蝦不會回應其他訊息與圖片。\n移出請在群裡打 /熱銷 settarget off"))
                 return
             if is_group:
+                return
+            if len(_parts) > 1 and _parts[1] in ("補", "補資料", "backfill"):
+                _d = _parse_md(_parts[2]) if len(_parts) > 2 else None
+                if not _d:
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(
+                        text="補熱銷資料的用法：\n/熱銷 補 12/29\n再傳那天的銷售截圖（日期寫『成交日』）。\n"
+                             "只會存進排行資料庫，不會畫圖、也不會發到大群。"))
+                    return
+                HOT_BACKFILL[_hot_here] = (_d, datetime.now(TZ_TAIPEI_PYTZ) + timedelta(minutes=10))
+                _bot_api.reply_message(event.reply_token, TextSendMessage(
+                    text=f"📥 請在 10 分鐘內傳 {_d:%m/%d}（週{'一二三四五六日'[_d.weekday()]}）成交的銷售截圖。\n"
+                         "只存進排行資料庫（銷量不會顯示），不會發到大群。"))
                 return
             HOT_PENDING[_hot_here] = datetime.now(TZ_TAIPEI_PYTZ) + timedelta(minutes=10)
             _msg = ("📸 請在 10 分鐘內傳熱銷截圖（由上往下就是第 1、2、3… 名，最多 5 名）。\n"
@@ -5249,6 +5298,63 @@ def handle_file_message(event):
 
 HOT_PENDING = {}   # {albert_user_id: 截止時間} — /熱銷 之後等截圖
 HOT_DRAFT = {}     # {albert_user_id: {"url","preview","names","expires"}} — 等阿堡核實
+HOT_BACKFILL = {}  # {albert_user_id: (成交日, 截止時間)} — /熱銷 補 12/29 之後等截圖
+
+
+def _parse_md(s):
+    """'12/29' 或 '2026/12/29' → date;月日比今天晚就當去年"""
+    try:
+        parts = [int(x) for x in re.split(r"[/\-.]", str(s).strip()) if x]
+        today = datetime.now(TZ_TAIPEI_PYTZ).date()
+        if len(parts) == 3:
+            return date(parts[0], parts[1], parts[2])
+        d = date(today.year, parts[0], parts[1])
+        return d if d <= today else date(today.year - 1, parts[0], parts[1])
+    except Exception:
+        return None
+
+
+def hot_sales_save(trade_date, rows, source):
+    """熱銷名單存進 hot_sales(同一天整批覆蓋)。銷量只用來排行,網頁不顯示。"""
+    if not rows:
+        return
+    with engine.begin() as conn:
+        conn.execute(text("""CREATE TABLE IF NOT EXISTS hot_sales (
+            trade_date date NOT NULL, rank int NOT NULL, isin text, code text, name text, amount numeric,
+            source text, created_at timestamptz DEFAULT now(), PRIMARY KEY (trade_date, rank))"""))
+        conn.execute(text("DELETE FROM hot_sales WHERE trade_date=:d"), {"d": trade_date})
+        for i, r in enumerate(rows, 1):
+            conn.execute(text("""INSERT INTO hot_sales(trade_date, rank, isin, code, name, amount, source)
+                                 VALUES (:d,:k,:i,:c,:n,:a,:s)"""),
+                         {"d": trade_date, "k": i, "i": r.get("isin") or None, "c": r.get("code") or None,
+                          "n": r.get("name") or "", "a": r.get("amount"), "s": source})
+
+
+def _hot_backfill_job(image_data, trade_date, reply_token, api):
+    """補過去的熱銷截圖:讀名次+銷量 → 用報價檔校正名稱 → 存資料庫 → 回覆阿堡(回覆不算額度)"""
+    try:
+        import hot_bonds
+        items = hot_bonds.enrich_with_pricing(hot_bonds.extract_from_screenshot(image_data), str(BOND_PRICE_FILE))
+        if not items:
+            msg = "⚠️ 這張截圖讀不到排名，請換一張清楚一點的，再打一次 /熱銷 補 日期。"
+        else:
+            rows = [dict(isin=b.get("isin"), code=b.get("code"), name=b.get("name"),
+                         amount=hot_bonds.amount_of(b)) for b in items]
+            hot_sales_save(trade_date, rows, "backfill")
+            n_amt = sum(1 for r in rows if r["amount"])
+            msg = (f"✅ 已記錄 {trade_date:%m/%d} 成交的熱銷名單：\n"
+                   + "\n".join(f"{i}. {r['name']}" for i, r in enumerate(rows, 1))
+                   + (f"\n（銷量讀到 {n_amt} 檔，只用來排名，網頁不會顯示）" if n_amt
+                      else "\n⚠️ 沒讀到銷量，這天會用名次計分")
+                   + "\n\n要補別天 → 再打 /熱銷 補 日期")
+            write_job_log("熱銷TOP3", "backfill", f"{trade_date}｜" + "、".join(r["name"] for r in rows))
+    except Exception as e:
+        print("[HotBackfill]", e, _traceback.format_exc())
+        msg = f"❌ 補資料失敗：{str(e)[:200]}"
+    try:
+        api.reply_message(reply_token, TextSendMessage(text=msg))
+    except Exception as e:
+        print("[HotBackfill] reply fail:", e)
 
 
 def _hot_groups(targets=None):
@@ -5303,6 +5409,8 @@ def _hot_top3_job(image_data: bytes, albert_uid: str, reply_token: str = "", api
                  + note + "\n\n👉 請核對排名與條件。\n沒問題回「確認發送」，之後大群有人發言時龍蝦會順便發圖"
                  "（不花 LINE 額度）\n有錯回「取消」")
         HOT_DRAFT[albert_uid] = {"url": url, "preview": preview, "names": names, "msgs": [img_msg, txt],
+                                 "rows": [dict(isin=b.get("isin"), code=b.get("code"), name=b.get("name"),
+                                               amount=hot_bonds.amount_of(b)) for b in bonds],
                                  "expires": datetime.now(TZ_TAIPEI_PYTZ) + timedelta(hours=3)}
         if not _send([img_msg, txt]):
             HOT_DRAFT[albert_uid]["unsent"] = True
@@ -5437,6 +5545,12 @@ def handle_image_message(event):
             image_data += chunk
         # 熱銷 TOP3：阿堡私訊打過 /熱銷 → 這張就是熱銷截圖
         _uid = getattr(event.source, "user_id", "")
+        _bf = HOT_BACKFILL.get(_uid)
+        if event.source.type == "user" and _bf and datetime.now(TZ_TAIPEI_PYTZ) <= _bf[1]:
+            HOT_BACKFILL.pop(_uid, None)
+            threading.Thread(target=_hot_backfill_job, args=(image_data, _bf[0], event.reply_token, _bot_api),
+                             daemon=True).start()
+            return
         _exp = HOT_PENDING.get(_uid)
         if event.source.type == "user" and _exp and datetime.now(TZ_TAIPEI_PYTZ) <= _exp:
             HOT_PENDING.pop(_uid, None)

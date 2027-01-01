@@ -37,13 +37,14 @@ def extract_from_screenshot(image_bytes: bytes) -> list:
         "這是一張海外債『昨日熱銷排行』的截圖或手機翻拍照(常見欄位:銷量排名、ISIN、債券代碼、債券名稱、銷量;"
         "也可能是報價表格式)。請依名次讀出前幾名(最多5名)。\n"
         "只回傳 JSON 陣列(不要任何說明文字、不要 markdown),依名次由第1名開始,每個元素:\n"
-        '{"rank":1, "isin":"", "code":"", "name":""}\n'
+        '{"rank":1, "isin":"", "code":"", "name":"", "amount":""}\n'
         "規則:\n"
         "- 有『排名』欄就照排名欄;沒有就照由上往下的順序。\n"
         "- isin 是 12 碼英數(例如 US912810UE63、AU0000300535、XS0461626250),逐字照抄,"
         "特別注意 0/O、1/I、5/S、8/B 不要看錯;看不清楚就留空字串,不可猜。\n"
         "- code 是 WMBB 開頭的產品代碼;name 是債券中文名稱(例如 美國公債42)。\n"
-        "- 銷量、金額一律不用回傳。"
+        "- amount 是『銷量』欄的數字,照抄成純數字(去掉逗號與單位,例如 1,250,000 → 1250000;"
+        "寫 125萬 → 1250000);沒有銷量欄或看不清楚就留空字串。"
     )
     resp = client.messages.create(
         model="claude-sonnet-4-6", max_tokens=1500, temperature=0,
@@ -232,6 +233,15 @@ def prev_session_label(today=None) -> str:
         while d.weekday() >= 5:
             d -= timedelta(days=1)
     return f"{d:%Y/%m/%d}（週{WEEK[d.weekday()]}）成交"
+
+
+def amount_of(it):
+    """AI 讀到的銷量 → float;讀不到回 None(只存資料庫做排行,不顯示)"""
+    try:
+        v = float(str(it.get("amount") or "").replace(",", "").strip())
+        return v if v > 0 else None
+    except ValueError:
+        return None
 
 
 def build(image_bytes: bytes, pricing_path, out_path):

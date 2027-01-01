@@ -46,6 +46,13 @@ body{{font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",
 .mf select{{font-size:15px;padding:9px 6px;border-radius:10px;border:1px solid #CFD8E2;background:#fff;color:#1E2530;width:100%}}
 .bar{{display:flex;align-items:flex-end;gap:10px;margin:0 0 6px}} .sortf{{flex:1}}
 .clr{{font-size:14px;color:#7A8594;padding:10px 4px;white-space:nowrap}}
+.rk{{display:flex;gap:12px;align-items:flex-start;margin-bottom:10px}}
+.rn{{min-width:40px;height:40px;border-radius:50%;background:#E6ECF2;color:#44505F;font-size:19px;font-weight:700;
+ display:flex;align-items:center;justify-content:center}}
+.rn.r1{{background:linear-gradient(120deg,{C1},{C2});color:#fff}}
+.dchips{{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}}
+.dchip{{font-size:12px;background:#F0F3F7;color:#5A6676;border-radius:8px;padding:2px 7px}}
+.dchip.d1{{background:#FFF1D6;color:#A86A00;font-weight:600}}
 .srch{{display:flex;gap:8px;margin:4px 0 12px}}
 .srch input{{flex:1;font-size:16px;padding:11px 14px;border-radius:12px;border:1px solid #CFD8E2;outline:none}}
 .srch button{{font-size:16px;padding:0 18px;border-radius:12px;border:0;background:{C1};color:#fff}}
@@ -126,15 +133,31 @@ def bond_card(b, tag="", extra_top=""):
             + '</div>')
 
 
-# ── 熱銷 ──
-def hot_page(r, today_str):
-    if not r.get("url"):
-        return _page("熱銷 TOP5", "昨日本行海外債銷售前五名",
-                     '<div class="empty">🔥 今天的熱銷 TOP5 還沒出爐<br>早上確認後就會出現在這裡</div>')
-    note = "" if r.get("date") == today_str else \
-        f'<div class="empty" style="padding:0 0 10px">今天的還沒出爐，這是最新一張（{_e(r.get("date", ""))}）</div>'
-    return _page("熱銷 TOP5", "昨日本行海外債銷售前五名・長按圖片可儲存轉傳",
-                 f'{note}<div class="hot"><img src="{_e(r["url"])}" alt="熱銷TOP5"></div>')
+# ── 熱銷排行（2027/01/01:改成多日累積排行,銷量只用來排序、不顯示）──
+def rank_page(items, n, use_amount, dates):
+    tabs = "".join(f'<a class="tab{" on" if d == n else ""}" href="?n={d}">{lab}</a>'
+                   for d, lab in ((5, "近 5 個交易日"), (10, "近 10 個交易日"), (20, "近 20 個交易日")))
+    if not items:
+        return _page("熱銷排行", "本行海外債銷售排行", f'<div class="tabs">{tabs}</div>'
+                     '<div class="empty">還沒有熱銷資料</div>')
+    rng = f"{dates[-1]:%m/%d}～{dates[0]:%m/%d} 成交" if dates else ""
+    how = ("依這段期間的銷量加總排序" if use_amount
+           else "依每天名次計分排序（第 1 名 5 分、第 2 名 4 分…第 5 名 1 分）")
+    cards = []
+    for k, it in enumerate(items, 1):
+        chips = "".join(f'<span class="dchip{" d1" if r == 1 else ""}">{d:%m/%d} 第{r}</span>'
+                        for d, r in it["days"])
+        top = (f'<div class="rk"><div class="rn{" r1" if k <= 3 else ""}">{k}</div>'
+               f'<div><div style="font-weight:700">上榜 {len(it["days"])} 天</div>'
+               f'<div class="dchips">{chips}</div></div></div>')
+        if it.get("bond"):
+            cards.append(bond_card(it["bond"], it.get("tag", ""), top))
+        else:
+            cards.append(f'<div class="card">{top}<div class="nm">{_e(it["name"])}</div>'
+                         f'<div class="sub">目前報價檔找不到這檔，條件請洽總行</div></div>')
+    body = (f'<div class="tabs">{tabs}</div><div class="sub" style="margin:0 4px 10px">{_e(rng)}・{_e(how)}</div>'
+            + "".join(cards))
+    return _page("熱銷排行", "哪幾檔一直有人買？看這段期間的累積排行", body)
 
 
 # ── 新券上架 ──
