@@ -1244,7 +1244,7 @@ def m_quote(kw: str = "", ccy: str = "", yr: str = "", ytm: str = "", pi: str = 
 def m_hot(n: int = 5):
     """熱銷排行:近 N 個交易日累積。全部天數都有銷量 → 依銷量加總;否則依名次計分。銷量不顯示。"""
     import m_web
-    n = n if n in (5, 10, 20) else 5
+    n = n if n in (5, 10) else 5
     rows = []
     try:
         with engine.begin() as conn:

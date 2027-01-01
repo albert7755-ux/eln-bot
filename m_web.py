@@ -136,7 +136,7 @@ def bond_card(b, tag="", extra_top=""):
 # ── 熱銷排行（2027/01/01:改成多日累積排行,銷量只用來排序、不顯示）──
 def rank_page(items, n, use_amount, dates):
     tabs = "".join(f'<a class="tab{" on" if d == n else ""}" href="?n={d}">{lab}</a>'
-                   for d, lab in ((5, "近 5 個交易日"), (10, "近 10 個交易日"), (20, "近 20 個交易日")))
+                   for d, lab in ((5, "近 5 個交易日"), (10, "近 10 個交易日")))
     if not items:
         return _page("熱銷排行", "本行海外債銷售排行", f'<div class="tabs">{tabs}</div>'
                      '<div class="empty">還沒有熱銷資料</div>')
