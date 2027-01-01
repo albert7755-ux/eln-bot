@@ -2392,12 +2392,29 @@ def handle_text_message(event):
                 return
             if is_group:
                 return
+            if len(_parts) > 1 and _parts[1] in ("刪", "刪除", "delete"):
+                _d = _parse_md(_parts[2]) if len(_parts) > 2 else None
+                if not _d:
+                    _bot_api.reply_message(event.reply_token, TextSendMessage(
+                        text="刪除某天熱銷資料的用法：/熱銷 刪 12/29"))
+                    return
+                try:
+                    with engine.begin() as conn:
+                        _names = [r[0] for r in conn.execute(text(
+                            "SELECT name FROM hot_sales WHERE trade_date=:d ORDER BY rank"), {"d": _d}).fetchall()]
+                        conn.execute(text("DELETE FROM hot_sales WHERE trade_date=:d"), {"d": _d})
+                    _msg = (f"🗑️ 已刪除 {_d:%m/%d} 成交的熱銷資料：\n" + "\n".join(f"{i}. {n}" for i, n in enumerate(_names, 1))
+                            + "\n\n要重新補 → /熱銷 補 日期") if _names else f"{_d:%m/%d} 本來就沒有熱銷資料。"
+                except Exception as _e:
+                    _msg = f"❌ 刪除失敗：{str(_e)[:200]}"
+                _bot_api.reply_message(event.reply_token, TextSendMessage(text=_msg))
+                return
             if len(_parts) > 1 and _parts[1] in ("補", "補資料", "backfill"):
                 _d = _parse_md(_parts[2]) if len(_parts) > 2 else None
                 if not _d:
                     _bot_api.reply_message(event.reply_token, TextSendMessage(
                         text="補熱銷資料的用法：\n/熱銷 補 12/29\n再傳那天的銷售截圖（日期寫『成交日』）。\n"
-                             "只會存進排行資料庫，不會畫圖、也不會發到大群。"))
+                             "只會存進排行資料庫，不會畫圖、也不會發到大群。\n日期給錯 → /熱銷 刪 日期，再重新補。"))
                     return
                 HOT_BACKFILL[_hot_here] = (_d, datetime.now(TZ_TAIPEI_PYTZ) + timedelta(minutes=10))
                 _bot_api.reply_message(event.reply_token, TextSendMessage(
@@ -5346,7 +5363,7 @@ def _hot_backfill_job(image_data, trade_date, reply_token, api):
                    + "\n".join(f"{i}. {r['name']}" for i, r in enumerate(rows, 1))
                    + (f"\n（銷量讀到 {n_amt} 檔，只用來排名，網頁不會顯示）" if n_amt
                       else "\n⚠️ 沒讀到銷量，這天會用名次計分")
-                   + "\n\n要補別天 → 再打 /熱銷 補 日期")
+                   + "\n\n要補別天 → 再打 /熱銷 補 日期\n日期給錯 → /熱銷 刪 日期")
             write_job_log("熱銷TOP3", "backfill", f"{trade_date}｜" + "、".join(r["name"] for r in rows))
     except Exception as e:
         print("[HotBackfill]", e, _traceback.format_exc())
