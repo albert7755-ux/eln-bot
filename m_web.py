@@ -53,6 +53,13 @@ body{{font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",
 .dchips{{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}}
 .dchip{{font-size:12px;background:#F0F3F7;color:#5A6676;border-radius:8px;padding:2px 7px}}
 .dchip.d1{{background:#FFF1D6;color:#A86A00;font-weight:600}}
+.chips2{{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}}
+.c2{{font-size:12px;border-radius:8px;padding:3px 8px;font-weight:600}}
+.c-b{{background:#E3EEFB;color:#0054A6}} .c-g{{background:#EEF1F4;color:#4A5563}}
+.c-o{{background:#FFF1D6;color:#A86A00}} .c-r{{background:#FCE4E4;color:#C0392B}}
+.rmk{{margin-top:9px;border-top:1px dashed #E1E6EC;padding-top:7px}}
+.rmk summary{{font-size:13px;color:#0054A6;cursor:pointer}}
+.rmk div{{font-size:13px;line-height:1.65;color:#44505F;margin-top:6px}}
 .srch{{display:flex;gap:8px;margin:4px 0 12px}}
 .srch input{{flex:1;font-size:16px;padding:11px 14px;border-radius:12px;border:1px solid #CFD8E2;outline:none}}
 .srch button{{font-size:16px;padding:0 18px;border-radius:12px;border:0;background:{C1};color:#fff}}
@@ -108,6 +115,42 @@ def _badge(tag):
     return ""
 
 
+import re as _re
+
+_CALL_RE = _re.compile(r"(\d{4}/\d{1,2}/\d{1,2})\s*[\(（]?含?[\)）]?\s*起[^\n。]{0,30}?(買回|贖回)")
+
+
+def remark_chips(b):
+    """從報價檔『備註』『順位』『風險等級』整理成小標籤:[(文字, 樣式)]"""
+    rm = str(b.get("remark") or "")
+    up = rm.upper().replace("－", "-").replace(" ", "")
+    out = []
+    rk = str(b.get("risk") or "").strip().upper()
+    if _re.fullmatch(r"P\d", rk):
+        out.append((f"風險等級 {rk}", "c-g"))
+    sn = str(b.get("seniority") or "").strip()
+    if sn and sn not in ("None", "nan"):
+        out.append((sn, "c-r" if "次" in sn else "c-g"))
+    if "W-8" in up or "W8BEN" in up:
+        out.append(("需 W-8BEN", "c-b"))
+    if "MAKEWHOLE" in up:
+        out.append(("Make Whole Call", "c-g"))
+    m = _CALL_RE.search(rm)
+    if m:
+        out.append((f"{m.group(1)} 起可提前買回", "c-o"))
+    elif "提前買回" in rm or "提前贖回" in rm:
+        out.append(("可提前買回", "c-o"))
+    if "浮動" in rm or "SOFR" in up or "LIBOR" in up:
+        out.append(("含浮動利率", "c-o"))
+    if "步階" in rm or len(_re.findall(r"為固定利率|票息為|利率為", rm)) >= 2:
+        out.append(("步階利率", "c-o"))
+    for k, lab, st in (("TLAC", "TLAC", "c-r"), ("永續", "永續債", "c-r"), ("高資產", "限高資產客戶", "c-r"),
+                       ("日本人", "不售日本人", "c-g")):
+        if k in rm:
+            out.append((lab, st))
+    return out
+
+
 def bond_card(b, tag="", extra_top=""):
     """b 是 read_bonds 的一筆"""
     mat = f"{b['maturity']:%Y/%m/%d}" if b.get("maturity") else "—"
@@ -119,6 +162,8 @@ def bond_card(b, tag="", extra_top=""):
     rt = " / ".join(x for x in str(b.get("ratings") or "").split(" / ")
                     if x and x.upper() not in ("N/A", "NA", "NONE", "NR"))
     pxd = f'（{b["px_date"]:%m/%d}）' if b.get("px_date") else ""
+    chips = remark_chips(b)
+    rmk = str(b.get("remark") or "").strip()
     return (f'<div class="card">{extra_top}'
             f'<div class="nm">{_e(str(b.get("name") or ""))}{_badge(tag)}</div>'
             f'<div class="sub">{_e(str(b.get("ccy") or ""))}　{_e(str(b.get("code") or ""))}　{_e(str(b.get("isin") or ""))}</div>'
@@ -132,8 +177,12 @@ def bond_card(b, tag="", extra_top=""):
             f'<div><div class="k">最低申購</div><div class="v">{_e(_v(b.get("min_amt")))}</div></div>'
             f'</div>'
             + (f'<div class="sub" style="margin-top:8px">評等 {_e(rt)}</div>' if rt else "")
+            + (f'<div class="chips2">' + "".join(f'<span class="c2 {st}">{_e(t)}</span>' for t, st in chips) + '</div>'
+               if chips else "")
             + (f'<div class="sub" style="margin-top:4px;color:#B26B00">⚠️ 今日總行未報價，Offer／YTM 為 {b["px_date"]:%m/%d} 報價</div>'
                if b.get("px_date") else "")
+            + (f'<details class="rmk"><summary>看備註全文</summary><div>{_e(rmk).replace(chr(10), "<br>")}</div></details>'
+               if rmk else "")
             + '</div>')
 
 
@@ -230,6 +279,7 @@ QUOTE_MORE = [
     ("rt", "信用評等", [("", "不限"), ("10", "投資等級（BBB- 以上）"), ("7", "A- 以上"), ("4", "AA- 以上")]),
     ("snr", "債券順位", [("", "全部"), ("senior", "優先順位"), ("sub", "次順位"), ("gov", "主權債（政府公債）")]),
     ("px", "價格", [("", "不限"), ("disc", "折價（低於 100）"), ("prem", "溢價（100 以上）")]),
+    ("w8", "W-8BEN", [("", "不限"), ("no", "不需 W-8BEN"), ("yes", "需 W-8BEN")]),
     ("call", "提前買回", [("", "不限"), ("no", "不可提前買回"), ("yes", "可提前買回")]),
     ("amt", "最低申購", [("", "不限"), ("10000", "1 萬以下"), ("50000", "5 萬以下")]),
 ]

@@ -1182,7 +1182,8 @@ def _rt_level(ratings):
 
 @app.get("/m/quote", response_class=HTMLResponse)
 def m_quote(kw: str = "", ccy: str = "", yr: str = "", ytm: str = "", pi: str = "", freq: str = "",
-            rt: str = "", snr: str = "", px: str = "", call: str = "", amt: str = "", sort: str = ""):
+            rt: str = "", snr: str = "", px: str = "", call: str = "", amt: str = "", sort: str = "",
+            w8: str = ""):
     """查報價(免密碼,有教育訓練浮水印)"""
     import m_web
     from bond_coupon_alert import issuer_of, first_num
@@ -1238,6 +1239,12 @@ def m_quote(kw: str = "", ccy: str = "", yr: str = "", ytm: str = "", pi: str = 
             continue
         rm = str(b.get("remark") or "")
         callable_ = ("買回" in rm) or ("贖回" in rm) or ("CALL" in rm.upper())
+        _up = rm.upper().replace("－", "-").replace(" ", "")
+        _w8 = ("W-8" in _up) or ("W8BEN" in _up)
+        if w8 == "yes" and not _w8:
+            continue
+        if w8 == "no" and _w8:
+            continue
         if call == "yes" and not callable_:
             continue
         if call == "no" and callable_:
@@ -1263,7 +1270,7 @@ def m_quote(kw: str = "", ccy: str = "", yr: str = "", ytm: str = "", pi: str = 
     mtime = (datetime.fromtimestamp(BOND_PRICE_FILE.stat().st_mtime, TZ_TAIPEI).strftime("%m/%d %H:%M")
              if BOND_PRICE_FILE.exists() else "-")
     params = dict(kw=kw, ccy=ccy, yr=yr, ytm=ytm, pi=pi, freq=freq, rt=rt, snr=snr, px=px,
-                  call=call, amt=amt, sort=sort)
+                  call=call, amt=amt, sort=sort, w8=w8)
     return m_web.quote_page([x[:2] for x in out[:60]], len(out), params, mtime)
 
 
